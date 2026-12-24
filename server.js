@@ -1,0 +1,218 @@
+import { meetCode } from "./meet/session.js";
+import {
+  websocket,
+  upgrade,
+  meetOnly,
+  status,
+  connect,
+  disconnect,
+  access,
+} from "./runtime.js";
+import { db, create, append, clock, saveDocument } from "./db.js";
+await db.unsafe(await Bun.file("schema.sql").text()).simple();
+
+const json = Response.json;
+const error = (message, status = 400) => new Response(message, { status });
+const valid = (s, max = 500) =>
+  typeof s === "string" && s.trim() && s.length <= max;
+async function route(req, tailnet) {
+  const url = new URL(req.url),
+    path = url.pathname;
+  if (tailnet) {
+    if (
+      !tailnet.some(
+        ({ host, login }) =>
+          url.host === host &&
+          req.headers.get("Tailscale-User-Login") === login,
+      ) ||
+      (req.headers.has("origin") &&
+        req.headers.get("origin") !== "https://" + url.host)
+    )
+      return error("Private Meet workspace", 403);
+  } else if (!["127.0.0.1", "localhost"].includes(url.hostname))
+    return error("Local demo only", 403);
+  const onlyMeet = meetOnly || !!tailnet;
+  if (
+    onlyMeet &&
+    !["/", "/app.js", "/style.css", "/runtime", "/meetings"].includes(path) &&
+    !/^\/[0-9a-f-]{36}(?:\/(?:retry|close|notes|canvas|audio))?$/.test(path)
+  )
+    return error("Not found", 404);
+  if (path === "/vnc.js") return new Response(Bun.file(".local/assets/vnc.js"));
+  if (path === "/call" || path === "/peer.js")
+    return new Response(
+      Bun.file(path === "/call" ? "lab/room.html" : "lab/peer.js"),
+      {
+        headers: {
+          "X-Frame-Options": "SAMEORIGIN",
+          "Referrer-Policy": "no-referrer",
+        },
+      },
+    );
+  if (["/", "/app.js", "/style.css"].includes(path))
+    return new Response(
+      Bun.file("web" + (path === "/" ? "/index.html" : path)),
+      {
+        headers: {
+          "Cache-Control": "no-store",
+          "Content-Security-Policy":
+            "default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+        },
+      },
+    );
+  if (
+    req.method === "POST" &&
+    (req.headers.get("X-Studio") !== "1" ||
+      (!tailnet &&
+        req.headers.has("origin") &&
+        req.headers.get("origin") !== url.origin))
+  )
+    return error("Invalid origin", 403);
+  if (path === "/runtime")
+    return json({ localCalls: status("").enabled, meetOnly: onlyMeet });
+  if (path === "/meetings") {
+    if (req.method === "GET")
+      return json(
+        await db`select id,title,source,closed from meetings where source='local' and (${!onlyMeet} or exists(select 1 from meet_links where meeting=meetings.id)) order by created desc`,
+      );
+    if (req.method !== "POST") return error("Method", 405);
+    const { title, live, link } = await req.json();
+    if (!valid(title, 100)) return error("Enter a title");
+    const code = meetCode(link);
+    if ((onlyMeet || link) && !code)
+      return error(
+        "Enter a Google Meet link like https://meet.google.com/abc-defg-hij",
+      );
+    if (code && !status("").enabled)
+      return error("Google Meet is disabled on this server", 409);
+    const id = await create(title, code);
+    if ((live || code) && status(id).enabled)
+      await connect({
+        id,
+        created: Date.now(),
+        code,
+        source: "local",
+      }).catch(console.error);
+    return json(id);
+  }
+  const [, id, op] = path.split("/");
+  if (!/^[0-9a-f-]{36}$/.test(id)) return error("Not found", 404);
+  const [m] =
+    await db`select (select code from meet_links where meeting=id) as code,id,title,source,created,elapsed,playing,closed,${db.unsafe(clock)} as ms from meetings where id=${id}`;
+  if (!m || (onlyMeet && !m.code)) return error("Unknown meeting", 404);
+  if (req.method === "GET") {
+    const segments =
+      await db`select * from segments where meeting=${id} order by ms,event`;
+    const docs = await db`select * from documents where meeting=${id}`;
+    return json({
+      ...m,
+      code: undefined,
+      googleMeet: !!m.code,
+      segments,
+      docs: Object.fromEntries(docs.map((d) => [d.kind, d])),
+      connection: status(id),
+    });
+  }
+  if (req.method !== "POST") return error("Method", 405);
+  if (m.closed) return error("Session ended", 409);
+  if (op === "audio") {
+    try {
+      return await fetch(
+        (process.env.TRANSCRIBER || "http://127.0.0.1:4782") + "/" + id,
+        {
+          method: "POST",
+          body: await req.arrayBuffer(),
+          signal: AbortSignal.timeout(100000),
+        },
+      );
+    } catch {
+      return error("Local speech service unavailable", 503);
+    }
+  }
+  const data = await req.json();
+  switch (op) {
+    case "connect":
+    case "retry":
+      if (op === "retry") await disconnect(id);
+      await connect(m);
+      return json(true);
+    case "caller":
+    case "control": {
+      const grant = access(id, op === "control");
+      if (!grant) return error("Desktop unavailable", 409);
+      return json(grant, { headers: { "Cache-Control": "no-store" } });
+    }
+    case "close":
+      if (m.code) await disconnect(id, true);
+      await db`update meetings set closed=true,playing=null where id=${id}`;
+      if (!m.code) await disconnect(id, true);
+      break;
+    case "line":
+      if (!valid(data.text, 2000)) return error("Empty input");
+      await db.begin(async (tx) => {
+        await tx`select id from meetings where id=${id} for update`;
+        const [{ ms }] =
+          await tx`select greatest(${m.ms}::int,coalesce(max(ms)+1,0)) ms from segments where meeting=${id}`;
+        await append(tx, id, crypto.randomUUID(), "You", data.text, null, ms);
+      });
+      break;
+    case "notes":
+    case "canvas": {
+      const v = data.content;
+      if (
+        op === "notes"
+          ? typeof v !== "string" || v.length > 50000
+          : !Array.isArray(v) ||
+            v.length > 250 ||
+            !v.every(
+              (b) =>
+                valid(b.label, 100) &&
+                Number.isFinite(b.x) &&
+                Number.isFinite(b.y),
+            )
+      )
+        return error("Invalid edit");
+      const saved = await saveDocument(id, op, v, data.revision);
+      if (!saved)
+        return error("Document changed. Reload before editing again.", 409);
+      return json(saved);
+    }
+    default:
+      return error("Unknown action");
+  }
+  return json(true);
+}
+const appPort = Number(process.env.FOLIO_PORT || 4781);
+function serve(tailnet, port = tailnet ? 4786 : appPort) {
+  Bun.serve({
+    hostname: tailnet ? "127.0.0.1" : process.env.BIND || "127.0.0.1",
+    port,
+    idleTimeout: 120,
+    maxRequestBodySize: 16000000,
+    websocket: tailnet ? undefined : websocket,
+    async fetch(req, server) {
+      if (!tailnet && !meetOnly && new URL(req.url).pathname === "/rtc")
+        return upgrade(req, server);
+      try {
+        return await route(req, tailnet);
+      } catch (e) {
+        console.error(e.message);
+        return error(
+          "Could not complete this request. Check the local services.",
+          500,
+        );
+      }
+    },
+  });
+}
+serve();
+const mainPort = Number(process.env.FOLIO_MAIN_PORT);
+if (Number.isInteger(mainPort) && mainPort > 0 && mainPort !== appPort)
+  serve(null, mainPort);
+const tailnetConfig = Bun.file(process.cwd() + "/.local/tailnet.json");
+if (await tailnetConfig.exists()) {
+  const entries = [await tailnetConfig.json()].flat();
+  if (!entries.length || entries.some((entry) => !entry?.host || !entry.login))
+    throw Error("Invalid Tailscale settings");
+  serve(entries);
+}

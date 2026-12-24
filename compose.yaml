@@ -1,0 +1,35 @@
+x-app: &app
+  build: { context: ., target: studio }
+  environment:
+    STUDIO_DB: postgres://studio:localdemo@postgres:5432/studio
+    SPEECH: http://speech:4783
+    TRANSCRIBER: http://transcriber:4782
+  depends_on:
+    postgres: { condition: service_healthy }
+services:
+  postgres:
+    image: postgres:18
+    environment: { POSTGRES_USER: studio, POSTGRES_PASSWORD: localdemo }
+    volumes: ["pg:/var/lib/postgresql"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "studio"]
+      interval: 3s
+      retries: 25
+  server:
+    <<: *app
+    ports: ["127.0.0.1:4781:4781"]
+  transcriber:
+    <<: *app
+    command: ["bun", "worker.js", "transcriber"]
+    ports: ["127.0.0.1:4784:4784"]
+  desktop:
+    <<: *app
+    command: ["bun", "worker.js", "desktop"]
+    ports: ["127.0.0.1:4785:4785"]
+  workspace:
+    <<: *app
+    command: ["bun", "worker.js", "workspace"]
+  speech:
+    build: { context: ., target: speech }
+volumes:
+  pg: {}

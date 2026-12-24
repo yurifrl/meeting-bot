@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Folio call</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font: 14px system-ui;
+        color: #253f33;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      header,
+      footer,
+      form,
+      .tools {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      header {
+        justify-content: space-between;
+        margin: 0 0 10px;
+      }
+      #status {
+        font-size: 12px;
+        color: #34694c;
+      }
+      #stage {
+        background: #183429;
+        border-radius: 10px;
+        overflow: hidden;
+        width: 100%;
+        aspect-ratio: 16/9;
+        position: relative;
+        display: grid;
+        place-items: center;
+        color: white;
+      }
+      video,
+      #control,
+      #waiting {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+      }
+      #waiting {
+        display: grid;
+        place-items: center;
+      }
+      #stage:fullscreen {
+        border-radius: 0;
+      }
+      button,
+      input,
+      label {
+        font: 13px system-ui;
+        padding: 8px 11px;
+        background: #fffefa;
+        border: 1px solid #dadfd5;
+        color: #274333;
+        border-radius: 8px;
+      }
+      button,
+      label {
+        cursor: pointer;
+      }
+      button:hover,
+      label:hover {
+        background: #e6eee3;
+      }
+      button:disabled {
+        opacity: 0.5;
+      }
+      .primary {
+        background: #235845;
+        color: white;
+      }
+      .primary:hover {
+        background: #286d52;
+      }
+      footer {
+        padding: 12px 0;
+      }
+      form {
+        flex: 1;
+        min-width: 192px;
+      }
+      input {
+        min-width: 75px;
+        flex: 1;
+        width: 100px;
+      }
+      pre {
+        white-space: pre-wrap;
+        font: 13px/1.6 system-ui;
+        color: #506959;
+        max-height: 70px;
+        overflow: auto;
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      canvas {
+        width: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div><b>Desktop</b>　<span id="status">Connecting…</span></div>
+      <div class="tools">
+        <button id="take" disabled>Take control</button
+        ><button id="expand">Full screen</button>
+      </div>
+    </header>
+    <div id="stage">
+      <video autoplay playsinline muted></video>
+      <div id="waiting">Waiting for the presenter…</div>
+      <div id="control" hidden></div>
+    </div>
+    <canvas width="1280" height="720" hidden></canvas>
+    <footer>
+      <button id="mic">Start microphone</button
+      ><label
+        >Share audio<input
+          id="clip"
+          type="file"
+          accept="audio/*"
+          hidden /></label
+      ><button id="step" disabled>Add step via DeskDive</button>
+      <form>
+        <input
+          id="chat"
+          placeholder="Message · /help"
+          required
+          maxlength="140"
+        /><button class="primary">Send</button>
+      </form>
+    </footer>
+    <pre aria-live="polite"></pre>
+    <script type="module" src="/peer.js"></script>
+  </body>
+</html>

@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Folio · Meeting studio</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <aside>
+      <strong class="brand"><i></i>Folio</strong
+      ><button class="primary" id="new">＋　New meeting</button>
+      <h5>Meetings</h5>
+      <nav></nav>
+      <footer><b>Local studio</b><br />Private to this Mac</footer>
+    </aside>
+    <main>
+      <header>
+        <select id="mobile" aria-label="Switch meeting"></select
+        ><span id="status"></span>
+        <div>
+          <button id="copy">Copy link</button>
+          <button id="export">Export ↓</button> <button id="end">End</button>
+        </div>
+      </header>
+      <div class="heading">
+        <h1></h1>
+        <div id="meta"></div>
+      </div>
+      <section id="live" hidden>
+        <div class="row" id="connectRow">
+          <span id="runtime"></span><button id="connect">Start call</button>
+        </div>
+        <iframe
+          hidden
+          id="room"
+          title="Live desktop and meeting controls"
+          allow="microphone; fullscreen"
+        ></iframe>
+      </section>
+      <article>
+        <section>
+          <div class="row">
+            <h2>Meeting notes</h2>
+            <button id="edit">Edit notes</button>
+          </div>
+          <div id="notes"></div>
+          <textarea id="draft" hidden aria-label="Notes"></textarea
+          ><button id="cancel" hidden>Cancel</button>
+        </section>
+        <section>
+          <div class="row">
+            <h2>Canvas</h2>
+            <button id="add">＋ Block</button>
+          </div>
+          <div id="board">
+            <svg width="100%" height="100%" aria-hidden="true"></svg>
+          </div>
+          <small>Drag to move · Select a block to rename or remove it</small>
+        </section>
+      </article>
+    </main>
+    <div class="rail">
+      <div class="row">
+        <h2>Transcript</h2>
+        <small id="count"></small>
+      </div>
+      <div id="feed"></div>
+      <form id="input">
+        <label id="upload"
+          >Transcribe recording<input type="file" hidden accept="audio/*"
+        /></label>
+      </form>
+    </div>
+    <dialog id="createDialog">
+      <form id="newForm">
+        <h2>New meeting</h2>
+        <label
+          ><span id="titleLabel">Meeting title</span
+          ><input
+            name="title"
+            required
+            maxlength="100"
+            placeholder="Design review"
+        /></label>
+        <label id="meetLink" hidden
+          >Google Meet link (optional)
+          <input
+            name="link"
+            type="url"
+            placeholder="https://meet.google.com/abc-defg-hij"
+          />
+          <small
+            >Leave blank for a local call. Get everyone’s consent before
+            transcribing.</small
+          >
+        </label>
+        <p id="macMeet" hidden>
+          Google Meet needs Folio running on this Mac.
+          <a
+            href="http://127.0.0.1:4781/?new=meet"
+            target="_blank"
+            rel="noopener noreferrer"
+            >Open the Mac meeting form</a
+          >
+        </p>
+        <p id="explain" role="status"></p>
+        <div class="row">
+          <button type="button" id="back">Cancel</button
+          ><button type="submit" class="primary" id="startCall">
+            Start local call
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="editor">
+      <form id="dialogForm">
+        <h2></h2>
+        <input id="value" maxlength="100" required aria-label="Name" />
+        <div class="row">
+          <button type="button" id="dismiss">Cancel</button
+          ><button id="extra" type="button"></button
+          ><button class="primary" id="confirm">Save</button>
+        </div>
+      </form>
+    </dialog>
+    <output hidden></output>
+    <script src="/app.js?v=20261224-2" type="module"></script>
+  </body>
+</html>

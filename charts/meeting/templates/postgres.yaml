@@ -1,0 +1,66 @@
+{{- if .Values.postgres.enabled }}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace .Values.databaseSecret }}
+{{- $password := randAlphaNum 36 }}
+{{- if $existing }}
+{{- $password = $existing.data.password | b64dec }}
+{{- end }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Values.databaseSecret }}
+data:
+  password: {{ $password | b64enc | quote }}
+  url: {{ printf "postgres://studio:%s@%s-postgres:5432/studio" $password .Release.Name | b64enc | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-postgres
+spec:
+  selector: {app: {{ .Release.Name }}-postgres}
+  ports:
+    - name: postgres
+      port: 5432
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-postgres
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: {{ .Release.Name }}-postgres}
+  template:
+    metadata:
+      labels: {app: {{ .Release.Name }}-postgres}
+    spec:
+      automountServiceAccountToken: false
+      {{- if .Values.postgres.persistOnNode }}
+      volumes:
+        - name: postgres-data
+          hostPath:
+            path: /var/local/folio/{{ .Release.Namespace }}/{{ .Release.Name }}/postgres
+            type: DirectoryOrCreate
+      {{- end }}
+      containers:
+        - name: postgres
+          image: postgres:18
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          {{- if .Values.postgres.persistOnNode }}
+          volumeMounts:
+            - name: postgres-data
+              mountPath: /var/lib/postgresql
+          {{- end }}
+          env:
+            - name: POSTGRES_USER
+              value: studio
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: {{ .Values.databaseSecret }}, key: password}
+            - name: POSTGRES_DB
+              value: studio
+          readinessProbe:
+            exec: {command: ["pg_isready", "-U", "studio", "-d", "studio"]}
+{{- end }}

@@ -1,0 +1,107 @@
+{{- $portsByComponent := dict "server" (list 4781) "transcriber" (list 4782 4784) "workspace" (list) "desktop" (list 4785) "speech" (list 4783) }}
+{{- range $name := $.Values.components }}
+{{- $ports := index $portsByComponent $name }}
+{{- $id := printf "%s-%s" $.Release.Name $name }}
+{{- $meet := and (eq $name "server") (ne $.Values.googleSecret "") }}
+{{- $tailnet := and $meet (ne $.Values.tailnetSecret "") }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $id }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: {{ $id }}}
+  template:
+    metadata:
+      labels: {app: {{ $id }}}
+      {{- if $meet }}
+      annotations:
+        {{- range $secret := compact (list $.Values.googleSecret $.Values.tailnetSecret) }}
+        {{- with lookup "v1" "Secret" $.Release.Namespace $secret }}
+        folio.local/{{ $secret }}: {{ .metadata.resourceVersion | quote }}
+        {{- end }}
+        {{- end }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      {{- if and $.Values.postgres.enabled (ne $name "speech") }}
+      initContainers:
+        - name: wait-for-postgres
+          image: postgres:18
+          imagePullPolicy: {{ $.Values.imagePullPolicy }}
+          command: ["sh", "-c", "until pg_isready -h {{ $.Release.Name }}-postgres -U studio -d studio; do sleep 2; done"]
+      {{- end }}
+      {{- if $tailnet }}
+      volumes:
+        - name: tailnet
+          secret: {secretName: {{ $.Values.tailnetSecret }}}
+      {{- end }}
+      containers:
+        - name: {{ $name }}
+          image: {{ ternary $.Values.speechImage $.Values.image (eq $name "speech") | quote }}
+          imagePullPolicy: {{ $.Values.imagePullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          {{- if ne $name "speech" }}
+          {{- if ne $name "server" }}
+          args: ["bun","worker.js","{{ $name }}"]
+          {{- end }}
+          env:
+            - name: STUDIO_DB
+              valueFrom:
+                secretKeyRef: {name: {{ $.Values.databaseSecret }}, key: url}
+            - name: TRANSCRIBER
+              value: "http://{{ $.Release.Name }}-transcriber:4782"
+            - name: SPEECH
+              value: "http://{{ $.Release.Name }}-speech:4783"
+          {{- if $meet }}
+            - name: FOLIO_MEET_ONLY
+              value: "1"
+            - name: BIND
+              value: "127.0.0.1"
+            - name: CHROME_EXECUTABLE
+              value: "/usr/bin/chromium"
+            - name: GOOGLE_ACCOUNT_1_EMAIL
+              valueFrom:
+                secretKeyRef: {name: {{ $.Values.googleSecret }}, key: GOOGLE_ACCOUNT_1_EMAIL}
+            - name: GOOGLE_ACCOUNT_1_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: {{ $.Values.googleSecret }}, key: GOOGLE_ACCOUNT_1_PASSWORD}
+          {{- end }}
+          {{- end }}
+          {{- if $tailnet }}
+          volumeMounts:
+            - name: tailnet
+              mountPath: /app/.local
+              readOnly: true
+          {{- end }}
+          {{- if $meet }}
+          readinessProbe:
+            exec:
+              command: ["bun", "-e", "if (!(await fetch('http://127.0.0.1:4781/runtime')).ok) process.exit(1)"]
+            periodSeconds: 5
+            timeoutSeconds: 3
+          {{- else if $ports }}
+          readinessProbe:
+            tcpSocket: {port: {{ first $ports }}}
+            periodSeconds: 5
+          {{- end }}
+{{- if and $ports (not $meet) }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $id }}
+spec:
+  selector: {app: {{ $id }}}
+  ports:
+  {{- range $port := $ports }}
+    - name: tcp-{{ $port }}
+      port: {{ $port }}
+  {{- end }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,76 @@
+# Folio
+
+## Google Meet on local Kubernetes
+
+Open the [new meeting form](http://127.0.0.1:14782/?new=meet) and follow the [Meet instructions](meet/README.md). The `folio` namespace on the Apple Container cluster `folio-meet` runs the web server and headless Chromium together, plus the transcriber, workspace worker, Whisper and PostgreSQL. The Mac only needs network forwarding for these URLs. Leave the Mac app and Compose stopped.
+
+The deployment helper uses only `.local/folio-meet.kubeconfig`, checks for a loopback API and verifies the node name. It needs kubectl, Helm and Node with `util.parseEnv`. Put the bot account in the ignored `.env` file. Only the server pod receives the first account's email and password. If present, `.local/tailnet.json` configures the second, identity-checked listener for the [private phone URL](#private-meet-access-over-tailscale).
+
+To set up a **new** cluster, run the following from the project root. Skip creation if the cluster already exists. The image commands use the local Docker-compatible CLI (`docker` is the alias for Apple `container` on this machine). The node and images are Linux ARM64.
+
+```sh
+mkdir -p .local
+KUBECONFIG="$PWD/.local/folio-meet.kubeconfig" container cluster create --name folio-meet --cpus 4 --memory 7G
+docker build --target studio -t folio:meet-v1 .
+docker build --target speech -t folio-speech:local .
+docker pull postgres:18
+docker image save --platform linux/arm64 folio:meet-v1 folio-speech:local postgres:18 | docker exec -i folio-meet ctr -n k8s.io images import --platform linux/arm64 -
+bash local-kubernetes.sh deploy
+bash local-kubernetes.sh forward
+```
+
+The last command runs only `kubectl port-forward` on loopback. Keep it running and restart it after the server pod is replaced. Re-run `deploy` after changing credentials. For a new application build, use a fresh image tag in `charts/meeting/values-local.yaml` and import the matching image first. Deploy between calls since a server restart disconnects the bot.
+
+PostgreSQL stores its data inside the single Kubernetes node at `/var/local/folio/folio/folio/postgres`. Data survives a pod replacement. Back up the database before deleting the cluster. This deployment starts with its own database and does not import prior Mac meetings.
+
+## Other self-hosted workspaces
+
+Build the two images and load them into your test cluster. Set the Helm values `image` and `speechImage` to match. The chart expects a Postgres Secret named `folio-db` with a `url` key. The server initializes the schema. Use a dedicated test database.
+
+```sh
+docker build --target studio -t folio:dev .
+docker build --target speech -t folio-speech:dev .
+helm lint charts/meeting
+helm template folio charts/meeting
+```
+
+For a local Compose installation use `docker compose up --build`. With the default Helm values and release name folio, forward `service/folio-server 14782:4781` on localhost. This mode creates workspaces only. The Meet profile above forwards the server deployment directly because its listeners are private to the pod.
+
+## Mac desktop lab
+
+Open [the meeting workspace](http://127.0.0.1:4781). The local server starts with `bun start`. Use **New meeting** and enter a title. Start a local WebRTC call. Audio from your device is off until you start the microphone.
+
+- **Take control** routes the pointer and keyboard to that meeting’s Linux desktop. Release control to go back to the received presentation. Use full screen for more room. The board has shortcuts for the editor, files, browser and terminal.
+- **Add step via DeskDive** asks DeskDive to click the board button over MCP. The action is specific to the board layout. DeskDive’s local safety controls stay enabled.
+- Type `/block Order API` in chat to add a block, `/note Follow up with design` to record a note, `/notes` to read notes or `/last` for the latest transcript segment. These are deterministic tools. Chat commands are separate from speech.
+- **Share audio** publishes an audio file to both bots in real time. **Transcribe recording** sends a recording directly to local Whisper. Both paths save text. The desktop and transcript can be viewed side by side.
+- **End** closes the call, stops the meeting’s managed desktop and retains notes, canvas and transcript in PostgreSQL. Save files from other desktop applications separately before ending. Only the canvas is synchronized. The page exports JSON.
+
+## Local installation
+
+This checkout already has the desktop image, media relay, database and model. Stop the service with `bash stop.sh`. The stop script preserves desktop containers. End meetings through the app to stop their desktops. For a fresh Apple Silicon Mac, install Bun, Go, PostgreSQL CLI tools, Apple Containers, Google Chrome, agent-browser, Python 3.12 and uv. Start Apple Containers, then run:
+
+```sh
+bun install --frozen-lockfile
+mkdir -p .local/deskdive
+bash lab/build-relay.sh
+container build -t folio-desktop:workspace -f desktop/Dockerfile desktop
+uv venv .local/venv --python 3.12
+uv pip install --python .local/venv/bin/python -r requirements.txt
+HF_HOME="$PWD/.local/hf" .local/venv/bin/python -c 'from faster_whisper import WhisperModel; WhisperModel("tiny",device="cpu",compute_type="int8")'
+bun start
+```
+
+## Security and scope
+
+This is single-user software for a trusted Mac. The local operator can control every active desktop. Keep port 4781 private to the Mac. Keep test desktops free of sensitive accounts.
+
+### Private Meet access over Tailscale
+
+The Kubernetes deployment and Mac launcher read an optional ignored `.local/tailnet.json` containing `{"host":"machine.example.ts.net","login":"owner@example.com"}`. Use the Mac’s full Tailscale DNS name without the trailing dot and the owner's exact login. For multiple tailnets, supply a JSON array of these objects. Each login is accepted only on its paired hostname. Each configured owner can access the same Meet workspace. Redeploy and reconnect the port forward after changes. The additional loopback listener on port 4786 checks the [Tailscale Serve identity header](https://tailscale.com/docs/features/tailscale-serve), host and origin. It allows the owner to use Meet workspaces and their transcripts.
+
+Check `tailscale serve status` for existing routes before enabling `tailscale serve --bg --https=443 http://127.0.0.1:4786`. Open `https://machine.example.ts.net/?new=meet` on a device signed in with the configured identity. Keep the Mac awake and Folio running. To disable this route, run `tailscale serve --https=443 off`.
+
+The local WebRTC room has one operator and two browser bots. Zoom, Slack, email invitations and autonomous voice reasoning are not integrated. The speech service runs multilingual Whisper tiny. It uses fixed-length windows and caller labels. It does not identify individual people sharing a microphone.
+
+The full DeskDive desktop driver runs in the Mac-managed lab. See [runtime and tests](lab/README.md).

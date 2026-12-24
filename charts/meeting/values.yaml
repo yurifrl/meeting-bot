@@ -1,0 +1,10 @@
+image: folio:dev
+speechImage: folio-speech:dev
+databaseSecret: folio-db
+googleSecret: ""
+tailnetSecret: ""
+imagePullPolicy: IfNotPresent
+components: [server, transcriber, workspace, speech]
+postgres:
+  enabled: false
+  persistOnNode: false

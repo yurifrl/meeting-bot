@@ -1,0 +1,7 @@
+image: folio:meet-v1
+speechImage: folio-speech:local
+imagePullPolicy: Never
+googleSecret: folio-google
+postgres:
+  enabled: true
+  persistOnNode: true

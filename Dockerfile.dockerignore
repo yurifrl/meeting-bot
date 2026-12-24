@@ -1,0 +1,6 @@
+.local/
+.env*
+.git/
+node_modules/
+__pycache__/
+.agents/

@@ -1,0 +1,491 @@
+const $ = (s) => document.querySelector(s);
+const el = (tag, text) => {
+  const n = document.createElement(tag);
+  n.textContent = text;
+  return n;
+};
+let m,
+  editing,
+  drag,
+  toastTimer,
+  listKey = "",
+  docKey = "",
+  feedKey = "",
+  nameKey = "",
+  busy = false;
+function toast(t) {
+  $("output").hidden = false;
+  $("output").textContent = t;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => ($("output").hidden = true), 4000);
+}
+window.onunhandledrejection = (e) => toast(e.reason.message);
+async function api(path, data, signal) {
+  const r = await fetch(
+    "/" + path,
+    data === undefined
+      ? {}
+      : {
+          method: "POST",
+          signal,
+          headers: { "X-Studio": "1" },
+          body: data instanceof File ? data : JSON.stringify(data),
+        },
+  );
+  if (!r.ok) throw Error((await r.text()).slice(0, 120) || "Request failed");
+  return r.json();
+}
+const post = (op, data = {}) => api(m.id + "/" + op, data);
+const time = (ms) =>
+  [Math.floor(ms / 60000), Math.floor(ms / 1000) % 60]
+    .map((t) => String(t).padStart(2, "0"))
+    .join(":");
+function dialog(title, value, extra, save, alt) {
+  const d = $("#editor");
+  $("#editor h2").textContent = title;
+  $("#value").value = value;
+  $("#extra").hidden = extra === "Cancel";
+  $("#extra").textContent = extra;
+  $("#extra").onclick = () => {
+    d.close();
+    return alt();
+  };
+  $("#dialogForm").onsubmit = (e) => {
+    e.preventDefault();
+    const v = $("#value").value.trim();
+    if (v) {
+      d.close();
+      return save(v);
+    }
+  };
+  $("#dismiss").onclick = () => d.close();
+  d.showModal();
+  $("#value").select();
+}
+const form = $("#newForm");
+const directMeet = new URLSearchParams(location.search).get("new") === "meet";
+const { localCalls, meetOnly } = await api("runtime");
+function updateForm() {
+  const meet =
+    localCalls &&
+    (form.elements.link.required || form.elements.link.value.trim());
+  form.elements.title.required = !meet;
+  $("#titleLabel").textContent = meet
+    ? "Meeting title (optional)"
+    : "Meeting title";
+  $("#startCall").textContent = meet
+    ? "Join and transcribe"
+    : localCalls
+      ? "Start local call"
+      : "Create workspace";
+}
+$("#new").onclick = () => {
+  $("#explain").textContent = "";
+  updateForm();
+  $("#createDialog").showModal();
+};
+$("#back").onclick = () => $("#createDialog").close();
+$("#meetLink").hidden = !localCalls;
+if (meetOnly) {
+  form.elements.link.required = true;
+  $("#meetLink").firstChild.textContent = "Google Meet link";
+  $("#meetLink small").textContent =
+    "Get everyone’s consent before transcribing.";
+  $("footer").textContent = location.protocol === "https:"
+    ? "Private · Tailscale"
+    : "Private · Google Meet";
+}
+form.oninput = () => {
+  $("#explain").textContent = "";
+  updateForm();
+};
+if (!localCalls) {
+  $("#macMeet").hidden = location.port === "4781";
+  $("footer").textContent = "Folio · Self-hosted";
+}
+form.onsubmit = async (e) => {
+  e.preventDefault();
+  if ($("#startCall").disabled) return;
+  const link = form.elements.link.value.trim();
+  const title =
+    form.elements.title.value.trim() ||
+    (link ? "Google Meet · " + new Date().toLocaleString() : "");
+  if (!title) {
+    $("#explain").textContent = "Enter a meeting title.";
+    return;
+  }
+  $("#startCall").disabled = true;
+  $("#explain").textContent = link
+    ? "Sending join request…"
+    : "Creating workspace…";
+  try {
+    location.hash = await api(
+      "meetings",
+      { title, live: localCalls, link },
+      AbortSignal.timeout(15000),
+    );
+    $("#createDialog").close();
+  } catch (e) {
+    $("#explain").textContent =
+      e.name === "TimeoutError"
+        ? "No response from Folio. Check your meetings before retrying."
+        : e.message;
+  } finally {
+    $("#startCall").disabled = false;
+  }
+};
+$("#mobile").onchange = (e) => {
+  if (e.target.value === "new") {
+    $("#new").click();
+    e.target.value = m?.id || "";
+  } else location.hash = e.target.value;
+};
+window.onhashchange = () => location.reload();
+$("#copy").onclick = async () => {
+  await navigator.clipboard.writeText(location.href);
+  toast(meetOnly ? "Private link copied" : "Local link copied");
+};
+$("#end").onclick = async () => {
+  if (
+    confirm(
+      m.googleMeet
+        ? "Disconnect Folio from Meet and finish the transcript?"
+        : "End this session and disconnect both bots? Notes and canvas will become read-only.",
+    )
+  ) {
+    await post("close");
+    location.reload();
+  }
+};
+$("#export").onclick = () => {
+  const a = el("a", "");
+  a.href = URL.createObjectURL(
+    new Blob([JSON.stringify(m, null, 2)], { type: "application/json" }),
+  );
+  a.download = "folio-" + m.id + ".json";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+};
+$("#upload input").onchange = async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  if (file.size > 16000000) return toast("Choose a clip under 16 MB");
+  const label = $("#upload").firstChild;
+  label.textContent = "Transcribing on this machine…";
+  e.target.disabled = true;
+  try {
+    const result = await post("audio", file);
+    toast(result.count + " segments saved");
+    refresh();
+  } finally {
+    label.textContent = "＋ Transcribe audio locally";
+    e.target.disabled = false;
+    e.target.value = "";
+  }
+};
+$("#edit").onclick = async () => {
+  if (!editing) {
+    editing = m.docs.notes;
+    $("#draft").value = editing.content;
+    $("#draft").hidden = false;
+    $("#cancel").hidden = false;
+    $("#notes").hidden = true;
+    $("#edit").textContent = "Save";
+    $("#draft").focus();
+    return;
+  }
+  await post("notes", {
+    revision: editing.revision,
+    content: $("#draft").value,
+  });
+  $("#cancel").click();
+  refresh();
+};
+$("#cancel").onclick = () => {
+  editing = null;
+  $("#draft").hidden = true;
+  $("#cancel").hidden = true;
+  $("#notes").hidden = false;
+  $("#edit").textContent = "Edit notes";
+};
+function saveCanvas(doc, content) {
+  return post("canvas", { content, revision: doc.revision }).finally(() => {
+    docKey = "";
+    refresh();
+  });
+}
+$("#add").onclick = () => {
+  const d = m.docs.canvas;
+  dialog(
+    "Add block",
+    "",
+    "Cancel",
+    (label) => saveCanvas(d, [...d.content, { label, x: 38, y: 60 }]),
+    () => {},
+  );
+};
+function draw(d) {
+  const board = $("#board"),
+    svg = $("#board svg");
+  board.replaceChildren(svg);
+  svg.replaceChildren();
+  const blocks = d.content;
+  function connect() {
+    svg.replaceChildren();
+    for (let i = 1; i < blocks.length; i++) {
+      const line = document.createElementNS(svg.namespaceURI, "line");
+      for (const [j, n] of [blocks[i - 1], blocks[i]].entries()) {
+        line.setAttribute("x" + (j + 1), n.x + 12 + "%");
+        line.setAttribute("y" + (j + 1), (n.y * board.clientHeight) / 100 + 24);
+      }
+      line.setAttribute("stroke", "#869a87");
+      line.setAttribute("stroke-width", 2);
+      svg.append(line);
+    }
+  }
+  blocks.forEach((node, i) => {
+    const b = el("button", node.label);
+    board.append(b);
+    function place() {
+      b.style.left = node.x + "%";
+      b.style.top = node.y + "%";
+    }
+    place();
+    b.disabled = m.closed;
+    b.onpointerdown = (e) => {
+      b.setPointerCapture(e.pointerId);
+      drag = { x: e.clientX, y: e.clientY, left: node.x, top: node.y };
+    };
+    b.onpointermove = (e) => {
+      if (!drag || !b.hasPointerCapture(e.pointerId)) return;
+      const dx = e.clientX - drag.x,
+        dy = e.clientY - drag.y;
+      if (Math.abs(dx) + Math.abs(dy) < 4) return;
+      drag.moved = true;
+      node.x = Math.max(
+        0,
+        Math.min(76, drag.left + (dx / board.clientWidth) * 100),
+      );
+      node.y = Math.max(
+        0,
+        Math.min(
+          100 - (b.offsetHeight / board.clientHeight) * 100,
+          drag.top + (dy / board.clientHeight) * 100,
+        ),
+      );
+      place();
+      connect();
+    };
+    b.onpointercancel = () => {
+      drag = null;
+      docKey = "";
+    };
+    b.onpointerup = () => {
+      const moved = drag?.moved;
+      drag = null;
+      if (moved) return saveCanvas(d, blocks);
+      rename();
+    };
+    function rename() {
+      dialog(
+        "Edit block",
+        node.label,
+        "Remove",
+        (label) =>
+          saveCanvas(
+            d,
+            blocks.map((n, k) => (k === i ? { ...n, label } : n)),
+          ),
+        () =>
+          saveCanvas(
+            d,
+            blocks.filter((_, k) => k !== i),
+          ),
+      );
+    }
+    b.onclick = (e) => {
+      if (!e.detail) rename();
+    };
+  });
+  connect();
+}
+const frame = $("#room");
+window.addEventListener("message", (e) => {
+  if (
+    e.source === frame.contentWindow &&
+    e.origin === location.origin &&
+    Number.isFinite(e.data?.height)
+  )
+    frame.style.height = Math.min(1600, e.data.height + 6) + "px";
+});
+$("#connect").onclick = async () => {
+  $("#connect").disabled = true;
+  try {
+    frame.hidden = true;
+    frame.removeAttribute("src");
+    await api(
+      m.id + (m.googleMeet || m.connection.active ? "/retry" : "/connect"),
+      {},
+      AbortSignal.timeout(30000),
+    );
+    await refresh();
+  } finally {
+    $("#connect").disabled = false;
+  }
+};
+async function renderSession() {
+  const c = m.connection;
+  $("#live").hidden = !c.enabled || m.closed || m.source !== "local";
+  if (m.googleMeet) {
+    $("#status").textContent = m.closed ? "Ended" : "Google Meet";
+    $("#runtime").textContent =
+      Object.values(c.errors || {}).join(" · ") || c.state || "Disconnected";
+    $("#connect").hidden = c.active;
+    $("#connect").textContent = "Reconnect";
+    return;
+  }
+  $("#status").textContent = m.closed
+    ? "Ended"
+    : c.active
+      ? c.desktop && c.scribe
+        ? "● Local call"
+        : "Connecting"
+      : "Local workspace";
+  if ($("#live").hidden) {
+    frame.removeAttribute("src");
+    return;
+  }
+  const problems = Object.values(c.errors || {});
+  $("#runtime").textContent = !c.active
+    ? "Start a local call with a transcriber and Linux desktop."
+    : problems.length
+      ? problems.join(" · ")
+      : "Scribe " +
+        (c.scribe ? "ready" : "starting") +
+        "  /  Desktop " +
+        (c.desktop ? "ready" : "starting");
+  $("#connectRow").hidden =
+    c.active && c.scribe && c.desktop && !problems.length;
+  $("#connect").textContent = c.active ? "Reconnect" : "Start call";
+  $("#connect").hidden =
+    c.active && !problems.length && !(c.scribe && c.desktop);
+  if (!c.active && frame.hasAttribute("src")) {
+    frame.removeAttribute("src");
+    frame.hidden = true;
+  }
+  if (c.active && !frame.getAttribute("src")) {
+    const { key } = await post("caller");
+    frame.src = "/call#" + key;
+    frame.hidden = false;
+  }
+}
+function render() {
+  $("h1").textContent = m.title;
+  $("#meta").textContent = new Date(m.created).toLocaleString(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+  $("#count").textContent = m.segments.length + " entries";
+  for (const s of ["#input", "#end", "#edit", "#add"]) $(s).hidden = m.closed;
+  const { notes, canvas } = m.docs;
+  if (nameKey !== notes.revision) {
+    nameKey = notes.revision;
+    $("#notes").replaceChildren();
+    for (const t of notes.content.split("\n")) {
+      const p = el("p", ""),
+        match = t.match(/^(Decision|Decisão|Action|Ação):\s*/i);
+      if (match) {
+        const b = el("b", match[1] + "　");
+        if (/^a/i.test(t)) b.className = "action";
+        p.append(b);
+      }
+      p.append(t.slice(match?.[0].length || 0) || "");
+      $("#notes").append(p);
+    }
+    if (!notes.content)
+      $("#notes").textContent =
+        "Edit notes here or send /note in the meeting chat.";
+  }
+  if (!drag && docKey !== canvas.revision) {
+    docKey = canvas.revision;
+    draw(structuredClone(canvas));
+  }
+  if (feedKey !== m.segments.length) {
+    feedKey = m.segments.length;
+    const feed = $("#feed");
+    const bottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 50;
+    feed.replaceChildren();
+    if (!feedKey)
+      feed.append(
+        m.googleMeet
+          ? "Meet speech will appear here after admission."
+          : "Start your microphone in the call or transcribe a recording.",
+      );
+    for (const s of m.segments) {
+      const d = el("div", "");
+      d.dataset.id = s.speaker
+        .split(" ")
+        .map((x) => x[0])
+        .join("")
+        .slice(0, 2);
+      d.append(
+        el("b", s.speaker),
+        el("small", time(s.ms) + " " + (s.lang || "").toUpperCase()),
+        el("p", s.body),
+      );
+      feed.append(d);
+    }
+    if (bottom) feed.scrollTop = feed.scrollHeight;
+  }
+}
+async function refresh() {
+  if (busy) return;
+  busy = true;
+  try {
+    const list = await api("meetings");
+    const id = location.hash.slice(1) || list[0]?.id;
+    if (!id) {
+      $("h1").textContent = "Your first meeting";
+      $("#status").textContent = "Local workspace";
+      $("#meta").textContent = "Create a workspace to get started.";
+      for (const n of document.querySelectorAll(
+        "header div, article section, .rail",
+      ))
+        n.hidden = true;
+      $("#mobile").replaceChildren(
+        new Option("Meetings", ""),
+        new Option("＋ New meeting", "new"),
+      );
+      $("#mobile").options[0].disabled = true;
+      if (!$("dialog").open) $("#new").click();
+      return;
+    }
+    if (!location.hash) history.replaceState(null, "", "#" + id);
+    if (listKey !== JSON.stringify(list)) {
+      listKey = JSON.stringify(list);
+      $("nav").replaceChildren();
+      $("#mobile").replaceChildren(new Option("＋ New meeting", "new"));
+      for (const item of list) {
+        const b = el("button", item.title);
+        if (id === item.id) b.className = "active";
+        b.onclick = () => (location.hash = item.id);
+        $("nav").append(b);
+        $("#mobile").append(
+          new Option(item.title, item.id, false, item.id === id),
+        );
+      }
+    }
+    m = await api(id);
+    render();
+    await renderSession();
+  } finally {
+    busy = false;
+  }
+}
+await refresh();
+if (localCalls && directMeet) {
+  history.replaceState(null, "", location.pathname + location.hash);
+  if (!$("#createDialog").open) $("#new").click();
+  form.elements.link.focus();
+}
+if (m) setInterval(refresh, 1200);

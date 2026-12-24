@@ -1,0 +1,4 @@
+apiVersion: v2
+name: meeting
+version: 0.1.0
+description: Local Folio proof of concept
