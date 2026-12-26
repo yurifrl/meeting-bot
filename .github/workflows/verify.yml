@@ -1,0 +1,33 @@
+name: Verify Folio on Kubernetes
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  desktop:
+    timeout-minutes: 14
+    runs-on: ubuntu-24.04
+    env:
+      KUBECONFIG: /tmp/folio-ci.kubeconfig
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Create isolated Kubernetes cluster
+        run: |
+          if ! command -v kind; then
+            go install sigs.k8s.io/kind@v0.30.0
+            export PATH="$PATH:$(go env GOPATH)/bin"
+          fi
+          kind create cluster --name folio-ci --wait 120s
+          npm install --global agent-browser@0.45.1
+      - name: Deploy the published images and verify the admin desktop
+        run: bash tests/kubernetes.sh
+      - name: Report readiness and application errors
+        if: failure()
+        run: |
+          kubectl --context kind-folio-ci get pods -n folio -o wide
+          kubectl --context kind-folio-ci get pods -n folio-desktops -o wide
+          kubectl --context kind-folio-ci -n folio logs deploy/folio-server -c server --tail 30 || true
+          kubectl --context kind-folio-ci -n folio-desktops get events --sort-by=.lastTimestamp | tail -n 12
+          agent-browser errors || true
+          agent-browser console | tail -n 15 || true
