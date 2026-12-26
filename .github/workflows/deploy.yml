@@ -1,0 +1,85 @@
+name: Publish Folio
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'k8s/values.yaml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: folio-images
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        image: [meeting-bot, meeting-desktop]
+    runs-on: ${{ matrix.arch == 'amd64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    permissions:
+      contents: read
+      packages: write
+    timeout-minutes: 25
+    env:
+      TAG: ghcr.io/yurifrl/${{ matrix.image }}:sha-${{ github.sha }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.image == 'meeting-bot' && '.' || './desktop' }}
+          target: ${{ matrix.image == 'meeting-bot' && 'studio' || 'desktop' }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          load: true
+          tags: ${{ env.TAG }}
+          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
+      - name: Test the exact image
+        run: |
+          if [[ "${{ matrix.image }}" == meeting-bot ]]; then
+            docker run --rm --network none "$TAG" bun test
+            docker run --rm --network none "$TAG" python -c 'from faster_whisper import WhisperModel; WhisperModel("tiny", device="cpu", compute_type="int8", local_files_only=True)'
+          else
+            docker run -d --name desktop --network none --cap-drop ALL -e FOLIO_VNC_PASSWORD=fixture8 "$TAG"
+            sleep 5
+            docker exec desktop python3 -c 'import socket; assert socket.create_connection(("127.0.0.1",5900),5).recv(12).startswith(b"RFB"); socket.create_connection(("127.0.0.1",6080),5)'
+          fi
+          docker push "$TAG"
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish native images and pin both together for Argo CD
+        run: |
+          for image in meeting-bot meeting-desktop; do
+            tag="ghcr.io/yurifrl/$image:sha-$GITHUB_SHA"
+            docker buildx imagetools create --tag "$tag" "$tag-amd64" "$tag-arm64"
+          done
+          mkdir -p k8s
+          printf 'image: ghcr.io/yurifrl/meeting-bot:sha-%s\ndesktopImage: ghcr.io/yurifrl/meeting-desktop:sha-%s\n' "$GITHUB_SHA" "$GITHUB_SHA" > k8s/values.yaml
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add k8s/values.yaml
+          git diff --cached --quiet && exit 0
+          git commit -m "deploy: pin both Folio images at $GITHUB_SHA"
+          git push origin HEAD:main
