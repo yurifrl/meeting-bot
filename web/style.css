@@ -396,6 +396,25 @@ button:disabled {
 #room[hidden] {
   display: none;
 }
+#desktopPanel {
+  padding: 12px 4% 0;
+}
+#desktopState {
+  color: var(--soft);
+  font-size: 13px;
+  text-transform: capitalize;
+  margin-right: auto;
+}
+#desktop {
+  width: 100%;
+  aspect-ratio: 16/9;
+  background: #203e32;
+  border-radius: 10px;
+  border: none;
+}
+#desktop:fullscreen {
+  height: 100%;
+}
 #connectRow {
   margin: 0 0 16px;
   color: var(--soft);

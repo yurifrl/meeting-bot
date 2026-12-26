@@ -1,4 +1,5 @@
 {{- if .Values.postgres.enabled }}
+{{- if not .Values.postgres.existingSecret }}
 {{- $existing := lookup "v1" "Secret" .Release.Namespace .Values.databaseSecret }}
 {{- $password := randAlphaNum 36 }}
 {{- if $existing }}
@@ -12,6 +13,22 @@ metadata:
 data:
   password: {{ $password | b64enc | quote }}
   url: {{ printf "postgres://studio:%s@%s-postgres:5432/studio" $password .Release.Name | b64enc | quote }}
+{{- end }}
+{{- if .Values.postgres.storageClass }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Release.Name }}-postgres
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: {{ .Values.postgres.storageClass | quote }}
+  resources:
+    requests:
+      storage: 5Gi
+{{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -37,18 +54,23 @@ spec:
       labels: {app: {{ .Release.Name }}-postgres}
     spec:
       automountServiceAccountToken: false
-      {{- if .Values.postgres.persistOnNode }}
+      {{- if or .Values.postgres.persistOnNode .Values.postgres.storageClass }}
       volumes:
         - name: postgres-data
+          {{- if .Values.postgres.storageClass }}
+          persistentVolumeClaim:
+            claimName: {{ .Release.Name }}-postgres
+          {{- else }}
           hostPath:
             path: /var/local/folio/{{ .Release.Namespace }}/{{ .Release.Name }}/postgres
             type: DirectoryOrCreate
+          {{- end }}
       {{- end }}
       containers:
         - name: postgres
           image: postgres:18
           imagePullPolicy: {{ .Values.imagePullPolicy }}
-          {{- if .Values.postgres.persistOnNode }}
+          {{- if or .Values.postgres.persistOnNode .Values.postgres.storageClass }}
           volumeMounts:
             - name: postgres-data
               mountPath: /var/lib/postgresql

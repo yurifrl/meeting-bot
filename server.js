@@ -1,4 +1,6 @@
 import { meetCode } from "./meet/session.js";
+import { adminAccess } from "./admin.js";
+import { desktopPool, desktopSockets, kubernetesPods } from "./desktops.js";
 import {
   websocket,
   upgrade,
@@ -10,15 +12,44 @@ import {
 } from "./runtime.js";
 import { db, create, append, clock, saveDocument } from "./db.js";
 await db.unsafe(await Bun.file("schema.sql").text()).simple();
+const origin = process.env.FOLIO_ADMIN_ORIGIN;
+const admin = origin && adminAccess(origin, process.env.FOLIO_ADMIN_PASSWORD);
+const image = process.env.FOLIO_DESKTOP_IMAGE;
+if (image && (!admin || !process.env.FOLIO_DESKTOP_NAMESPACE))
+  throw Error(
+    "Desktop pods require authenticated admin access and a dedicated namespace",
+  );
+const desktops =
+  image &&
+  desktopPool(
+    kubernetesPods(process.env.FOLIO_DESKTOP_NAMESPACE),
+    image,
+    status,
+  );
+const hasGoogle = !!(
+  process.env.GOOGLE_ACCOUNT_1_EMAIL && process.env.GOOGLE_ACCOUNT_1_PASSWORD
+);
+if (desktops) {
+  await desktops.reconcile();
+  setInterval(desktops.reconcile, 5000).unref();
+}
 
 const json = Response.json;
 const error = (message, status = 400) => new Response(message, { status });
 const valid = (s, max = 500) =>
   typeof s === "string" && s.trim() && s.length <= max;
-async function route(req, tailnet) {
+async function route(req, tailnet, server) {
   const url = new URL(req.url),
     path = url.pathname;
-  if (tailnet) {
+  let session;
+  if (admin) {
+    session = await admin(req);
+    if (session instanceof Response) return session;
+    if (desktops && ["/desktop.js", "/vnc.js"].includes(path))
+      return new Response(
+        Bun.file(path === "/vnc.js" ? "assets/vnc.js" : "web/desktop.js"),
+      );
+  } else if (tailnet) {
     if (
       !tailnet.some(
         ({ host, login }) =>
@@ -31,7 +62,7 @@ async function route(req, tailnet) {
       return error("Private Meet workspace", 403);
   } else if (!["127.0.0.1", "localhost"].includes(url.hostname))
     return error("Local demo only", 403);
-  const onlyMeet = meetOnly || !!tailnet;
+  const onlyMeet = !desktops && (meetOnly || !!tailnet);
   if (
     onlyMeet &&
     !["/", "/app.js", "/style.css", "/runtime", "/meetings"].includes(path) &&
@@ -39,7 +70,7 @@ async function route(req, tailnet) {
   )
     return error("Not found", 404);
   if (path === "/vnc.js") return new Response(Bun.file(".local/assets/vnc.js"));
-  if (path === "/call" || path === "/peer.js")
+  if (!admin && (path === "/call" || path === "/peer.js"))
     return new Response(
       Bun.file(path === "/call" ? "lab/room.html" : "lab/peer.js"),
       {
@@ -64,12 +95,19 @@ async function route(req, tailnet) {
     req.method === "POST" &&
     (req.headers.get("X-Studio") !== "1" ||
       (!tailnet &&
+        !admin &&
         req.headers.has("origin") &&
         req.headers.get("origin") !== url.origin))
   )
     return error("Invalid origin", 403);
   if (path === "/runtime")
-    return json({ localCalls: status("").enabled, meetOnly: onlyMeet });
+    return json({
+      localCalls: status("").enabled,
+      meetOnly: onlyMeet,
+      desktops: !!desktops,
+      admin: !!admin,
+      google: hasGoogle,
+    });
   if (path === "/meetings") {
     if (req.method === "GET")
       return json(
@@ -83,10 +121,11 @@ async function route(req, tailnet) {
       return error(
         "Enter a Google Meet link like https://meet.google.com/abc-defg-hij",
       );
-    if (code && !status("").enabled)
+    if (code && (!status("").enabled || (admin && !hasGoogle)))
       return error("Google Meet is disabled on this server", 409);
     const id = await create(title, code);
-    if ((live || code) && status(id).enabled)
+    if (desktops) void desktops.start(id, !!code);
+    if ((code || (live && !desktops)) && status(id).enabled)
       await connect({
         id,
         created: Date.now(),
@@ -96,10 +135,31 @@ async function route(req, tailnet) {
     return json(id);
   }
   const [, id, op] = path.split("/");
-  if (!/^[0-9a-f-]{36}$/.test(id)) return error("Not found", 404);
+  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id))
+    return error("Not found", 404);
   const [m] =
     await db`select (select code from meet_links where meeting=id) as code,id,title,source,created,elapsed,playing,closed,${db.unsafe(clock)} as ms from meetings where id=${id}`;
   if (!m || (onlyMeet && !m.code)) return error("Unknown meeting", 404);
+  if (desktops && !m.closed && req.method === "GET") {
+    if (op === "desktop")
+      return new Response(Bun.file("web/desktop.html"), {
+        headers: {
+          "Cache-Control": "no-store",
+          "Content-Security-Policy":
+            "default-src 'self'; connect-src 'self' wss://" +
+            new URL(origin).host +
+            "; frame-ancestors 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; base-uri 'none'",
+        },
+      });
+    if (op === "screen") {
+      if (
+        req.headers.get("origin") !== origin ||
+        req.headers.get("upgrade")?.toLowerCase() !== "websocket"
+      )
+        return error("Forbidden", 403);
+      return desktops.upgrade(id, req, server, session.valid);
+    }
+  }
   if (req.method === "GET") {
     const segments =
       await db`select * from segments where meeting=${id} order by ms,event`;
@@ -111,6 +171,7 @@ async function route(req, tailnet) {
       segments,
       docs: Object.fromEntries(docs.map((d) => [d.kind, d])),
       connection: status(id),
+      desktop: desktops?.state(id),
     });
   }
   if (req.method !== "POST") return error("Method", 405);
@@ -131,10 +192,26 @@ async function route(req, tailnet) {
   }
   const data = await req.json();
   switch (op) {
+    case "presence":
+      if (!desktops) return error("Desktop disabled", 404);
+      desktops.presence(id);
+      return json(true);
+    case "start-desktop":
+      if (!desktops) return error("Desktop disabled", 404);
+      void desktops.start(id, !!m.code);
+      return json(true);
+    case "credentials": {
+      const grant = desktops?.credentials(id);
+      if (!grant) return error("Desktop unavailable", 409);
+      return json(grant, { headers: { "Cache-Control": "no-store" } });
+    }
     case "connect":
     case "retry":
+      if (desktops && (!m.code || !hasGoogle))
+        return error("Meet is unavailable", 409);
       if (op === "retry") await disconnect(id);
       await connect(m);
+      if (desktops) void desktops.start(id, true);
       return json(true);
     case "caller":
     case "control": {
@@ -143,6 +220,7 @@ async function route(req, tailnet) {
       return json(grant, { headers: { "Cache-Control": "no-store" } });
     }
     case "close":
+      if (desktops) void desktops.stop(id);
       if (m.code) await disconnect(id, true);
       await db`update meetings set closed=true,playing=null where id=${id}`;
       if (!m.code) await disconnect(id, true);
@@ -189,12 +267,17 @@ function serve(tailnet, port = tailnet ? 4786 : appPort) {
     port,
     idleTimeout: 120,
     maxRequestBodySize: 16000000,
-    websocket: tailnet ? undefined : websocket,
+    websocket: desktops ? desktopSockets : tailnet ? undefined : websocket,
     async fetch(req, server) {
-      if (!tailnet && !meetOnly && new URL(req.url).pathname === "/rtc")
+      if (
+        !admin &&
+        !tailnet &&
+        !meetOnly &&
+        new URL(req.url).pathname === "/rtc"
+      )
         return upgrade(req, server);
       try {
-        return await route(req, tailnet);
+        return await route(req, tailnet, server);
       } catch (e) {
         console.error(e.message);
         return error(

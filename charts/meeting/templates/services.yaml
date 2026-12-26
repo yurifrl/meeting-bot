@@ -2,7 +2,8 @@
 {{- range $name := $.Values.components }}
 {{- $ports := index $portsByComponent $name }}
 {{- $id := printf "%s-%s" $.Release.Name $name }}
-{{- $meet := and (eq $name "server") (ne $.Values.googleSecret "") }}
+{{- $admin := and (eq $name "server") (ne $.Values.adminOrigin "") }}
+{{- $meet := and (eq $name "server") (or $admin (ne $.Values.googleSecret "")) }}
 {{- $tailnet := and $meet (ne $.Values.tailnetSecret "") }}
 ---
 apiVersion: apps/v1
@@ -17,7 +18,7 @@ spec:
   template:
     metadata:
       labels: {app: {{ $id }}}
-      {{- if $meet }}
+      {{- if and $meet (not $admin) }}
       annotations:
         {{- range $secret := compact (list $.Values.googleSecret $.Values.tailnetSecret) }}
         {{- with lookup "v1" "Secret" $.Release.Namespace $secret }}
@@ -26,7 +27,12 @@ spec:
         {{- end }}
       {{- end }}
     spec:
+      {{- if $admin }}
+      serviceAccountName: {{ $id }}
+      automountServiceAccountToken: true
+      {{- else }}
       automountServiceAccountToken: false
+      {{- end }}
       {{- if and $.Values.postgres.enabled (ne $name "speech") }}
       initContainers:
         - name: wait-for-postgres
@@ -41,12 +47,14 @@ spec:
       {{- end }}
       containers:
         - name: {{ $name }}
-          image: {{ ternary $.Values.speechImage $.Values.image (eq $name "speech") | quote }}
+          image: {{ ternary (default $.Values.image $.Values.speechImage) $.Values.image (eq $name "speech") | quote }}
           imagePullPolicy: {{ $.Values.imagePullPolicy }}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: {drop: ["ALL"]}
-          {{- if ne $name "speech" }}
+          {{- if eq $name "speech" }}
+          args: ["python","speech.py"]
+          {{- else }}
           {{- if ne $name "server" }}
           args: ["bun","worker.js","{{ $name }}"]
           {{- end }}
@@ -62,15 +70,28 @@ spec:
             - name: FOLIO_MEET_ONLY
               value: "1"
             - name: BIND
-              value: "127.0.0.1"
+              value: {{ ternary "0.0.0.0" "127.0.0.1" $admin | quote }}
             - name: CHROME_EXECUTABLE
               value: "/usr/bin/chromium"
+          {{- if $admin }}
+            - name: FOLIO_ADMIN_ORIGIN
+              value: {{ $.Values.adminOrigin | quote }}
+            - name: FOLIO_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: {{ required "adminSecret is required" $.Values.adminSecret }}, key: ADMIN_PASSWORD}
+            - name: FOLIO_DESKTOP_IMAGE
+              value: {{ required "desktopImage is required" $.Values.desktopImage | quote }}
+            - name: FOLIO_DESKTOP_NAMESPACE
+              value: "{{ $.Release.Namespace }}-desktops"
+          {{- end }}
+          {{- if $.Values.googleSecret }}
             - name: GOOGLE_ACCOUNT_1_EMAIL
               valueFrom:
-                secretKeyRef: {name: {{ $.Values.googleSecret }}, key: GOOGLE_ACCOUNT_1_EMAIL}
+                secretKeyRef: {name: {{ $.Values.googleSecret }}, key: GOOGLE_ACCOUNT_1_EMAIL, optional: {{ $admin }}}
             - name: GOOGLE_ACCOUNT_1_PASSWORD
               valueFrom:
-                secretKeyRef: {name: {{ $.Values.googleSecret }}, key: GOOGLE_ACCOUNT_1_PASSWORD}
+                secretKeyRef: {name: {{ $.Values.googleSecret }}, key: GOOGLE_ACCOUNT_1_PASSWORD, optional: {{ $admin }}}
+          {{- end }}
           {{- end }}
           {{- end }}
           {{- if $tailnet }}
@@ -79,7 +100,7 @@ spec:
               mountPath: /app/.local
               readOnly: true
           {{- end }}
-          {{- if $meet }}
+          {{- if and $meet (not $admin) }}
           readinessProbe:
             exec:
               command: ["bun", "-e", "if (!(await fetch('http://127.0.0.1:4781/runtime')).ok) process.exit(1)"]
@@ -90,7 +111,7 @@ spec:
             tcpSocket: {port: {{ first $ports }}}
             periodSeconds: 5
           {{- end }}
-{{- if and $ports (not $meet) }}
+{{- if and $ports (or $admin (not $meet)) }}
 ---
 apiVersion: v1
 kind: Service

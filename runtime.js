@@ -16,7 +16,9 @@ const secret = crypto.randomUUID();
 let relay;
 const browserEnv = Object.fromEntries(
   Object.entries(process.env).filter(
-    ([key]) => !key.startsWith("GOOGLE_ACCOUNT_"),
+    ([key]) =>
+      !key.startsWith("GOOGLE_ACCOUNT_") &&
+      !["STUDIO_DB", "FOLIO_ADMIN_PASSWORD"].includes(key),
   ),
 );
 async function run(args, timeout = 30000, input) {
@@ -251,7 +253,14 @@ export function status(id) {
   const s = sessions.get(id);
   if (!s) return { enabled, active: false };
   if (s.meet)
-    return { enabled, active: !s.finished, state: s.state, errors: s.errors };
+    return {
+      enabled,
+      active: !s.finished,
+      state: s.state,
+      errors: s.errors,
+      admitted: !!s.admitted,
+      otherParticipants: s.otherParticipants,
+    };
   return {
     enabled,
     active: true,

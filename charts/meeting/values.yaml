@@ -1,5 +1,8 @@
 image: folio:dev
-speechImage: folio-speech:dev
+speechImage: ""
+desktopImage: ""
+adminOrigin: ""
+adminSecret: ""
 databaseSecret: folio-db
 googleSecret: ""
 tailnetSecret: ""
@@ -8,3 +11,5 @@ components: [server, transcriber, workspace, speech]
 postgres:
   enabled: false
   persistOnNode: false
+  existingSecret: false
+  storageClass: ""

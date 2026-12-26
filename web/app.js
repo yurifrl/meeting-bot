@@ -32,6 +32,7 @@ async function api(path, data, signal) {
           body: data instanceof File ? data : JSON.stringify(data),
         },
   );
+  if (r.status === 401) location.replace("/login");
   if (!r.ok) throw Error((await r.text()).slice(0, 120) || "Request failed");
   return r.json();
 }
@@ -64,7 +65,7 @@ function dialog(title, value, extra, save, alt) {
 }
 const form = $("#newForm");
 const directMeet = new URLSearchParams(location.search).get("new") === "meet";
-const { localCalls, meetOnly } = await api("runtime");
+const { localCalls, meetOnly, desktops, admin, google } = await api("runtime");
 function updateForm() {
   const meet =
     localCalls &&
@@ -75,9 +76,11 @@ function updateForm() {
     : "Meeting title";
   $("#startCall").textContent = meet
     ? "Join and transcribe"
-    : localCalls
-      ? "Start local call"
-      : "Create workspace";
+    : desktops
+      ? "Create meeting"
+      : localCalls
+        ? "Start local call"
+        : "Create workspace";
 }
 $("#new").onclick = () => {
   $("#explain").textContent = "";
@@ -85,15 +88,22 @@ $("#new").onclick = () => {
   $("#createDialog").showModal();
 };
 $("#back").onclick = () => $("#createDialog").close();
-$("#meetLink").hidden = !localCalls;
+$("#meetLink").hidden = !localCalls || (admin && !google);
+if (admin) {
+  $("footer").textContent = "Folio · Administration";
+  $("#logout").hidden = false;
+  $("#meetLink small").textContent =
+    "Leave blank for a desktop only. Get consent before transcribing.";
+}
 if (meetOnly) {
   form.elements.link.required = true;
   $("#meetLink").firstChild.textContent = "Google Meet link";
   $("#meetLink small").textContent =
     "Get everyone’s consent before transcribing.";
-  $("footer").textContent = location.protocol === "https:"
-    ? "Private · Tailscale"
-    : "Private · Google Meet";
+  $("footer").textContent =
+    location.protocol === "https:"
+      ? "Private · Tailscale"
+      : "Private · Google Meet";
 }
 form.oninput = () => {
   $("#explain").textContent = "";
@@ -148,9 +158,11 @@ $("#copy").onclick = async () => {
 $("#end").onclick = async () => {
   if (
     confirm(
-      m.googleMeet
-        ? "Disconnect Folio from Meet and finish the transcript?"
-        : "End this session and disconnect both bots? Notes and canvas will become read-only.",
+      desktops
+        ? "End this meeting and remove its temporary desktop? Unsaved desktop files will be lost."
+        : m.googleMeet
+          ? "Disconnect Folio from Meet and finish the transcript?"
+          : "End this session and disconnect both bots? Notes and canvas will become read-only.",
     )
   ) {
     await post("close");
@@ -333,8 +345,53 @@ $("#connect").onclick = async () => {
     $("#connect").disabled = false;
   }
 };
+const desktop = $("#desktop");
+$("#expandDesktop").onclick = () => desktop.requestFullscreen();
+$("#startDesktop").onclick = async () => {
+  $("#startDesktop").disabled = true;
+  try {
+    await post("start-desktop");
+    await refresh();
+  } finally {
+    $("#startDesktop").disabled = false;
+  }
+};
+function renderDesktop() {
+  const show = !m.closed && m.desktop === "ready";
+  $("#desktopPanel").hidden = m.closed;
+  $("#desktopState").textContent =
+    m.desktop === "starting" ? "Starting…" : m.desktop;
+  $("#startDesktop").hidden = m.desktop !== "stopped";
+  $("#expandDesktop").hidden = !show;
+  desktop.hidden = !show;
+  if (show && !desktop.hasAttribute("src"))
+    desktop.src = "/" + m.id + "/desktop";
+  if (!show) desktop.removeAttribute("src");
+}
+function presence() {
+  if (
+    m &&
+    !m.closed &&
+    !document.hidden &&
+    m.desktop &&
+    m.desktop !== "stopped"
+  )
+    post("presence").catch(() => {});
+}
+if (desktops) {
+  setInterval(presence, 15000);
+  document.addEventListener("visibilitychange", presence);
+}
 async function renderSession() {
   const c = m.connection;
+  if (desktops) {
+    renderDesktop();
+    if (!m.googleMeet) {
+      $("#live").hidden = true;
+      $("#status").textContent = m.closed ? "Ended" : "Desktop meeting";
+      return;
+    }
+  }
   $("#live").hidden = !c.enabled || m.closed || m.source !== "local";
   if (m.googleMeet) {
     $("#status").textContent = m.closed ? "Ended" : "Google Meet";
@@ -486,6 +543,6 @@ await refresh();
 if (localCalls && directMeet) {
   history.replaceState(null, "", location.pathname + location.hash);
   if (!$("#createDialog").open) $("#new").click();
-  form.elements.link.focus();
+  if (!$("#meetLink").hidden) form.elements.link.focus();
 }
 if (m) setInterval(refresh, 1200);

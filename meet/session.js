@@ -36,7 +36,14 @@ export async function monitor(
   const url = "https://meet.google.com/" + code;
   const poll = async (stop) => {
     const expression = `location.origin === 'https://meet.google.com' && location.pathname === '/${code}' && window.folioPoll ? window.folioPoll(${stop}) : {state:'Waiting for Meet'}`;
-    const { state, chunks = [], done, authFailed } = await evaluate(expression);
+    const {
+      state,
+      chunks = [],
+      done,
+      authFailed,
+      otherParticipants,
+    } = await evaluate(expression);
+    s.otherParticipants = otherParticipants;
     if (authFailed) {
       s.errors.meet =
         "Meet requires a signed-in account. Guest access disabled.";

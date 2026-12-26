@@ -98,24 +98,44 @@
     )
       return { state: "Meet is still trying to join" };
     if (leave) {
+      // The participant count includes the bot. An unavailable roster is
+      // different from positive evidence that everyone else left.
+      const people = find(/^(show everyone|people|mostrar todos|pessoas)/i);
+      const count = /\b(\d+)\b/.exec(
+        [
+          people?.ariaLabel,
+          people?.innerText,
+          people?.parentElement?.innerText,
+        ].join(" "),
+      )?.[1];
+      const alone =
+        /you.re the only one here|you.re the only one in the call|só você está aqui|você é a única pessoa/i.test(
+          document.body.innerText,
+        );
+      const liveAudio = [...tracks.keys()].some(
+        (track) => track.readyState === "live" && !track.muted,
+      );
+      const otherParticipants = count
+        ? Number(count) > 1
+        : alone
+          ? false
+          : liveAudio || undefined;
       if (!context) start();
       if (context.state !== "running") context.resume();
-      if (
-        ![...tracks.keys()].some(
-          (track) => track.readyState === "live" && !track.muted,
-        )
-      ) {
+      if (!liveAudio) {
         audible = false;
         if (!joined) chunks.length = 0;
         return {
           state: joined
             ? "Waiting for incoming audio"
             : "Checking Meet connection",
+          otherParticipants,
           chunks: chunks.splice(0),
         };
       }
       joined = true;
       return {
+        otherParticipants,
         state:
           context.state !== "running"
             ? "Enable audio in Chrome"

@@ -13,6 +13,9 @@
       <h5>Meetings</h5>
       <nav></nav>
       <footer><b>Local studio</b><br />Private to this Mac</footer>
+      <form id="logout" hidden method="post" action="/logout">
+        <button>Sign out</button>
+      </form>
     </aside>
     <main>
       <header>
@@ -37,6 +40,24 @@
           title="Live desktop and meeting controls"
           allow="microphone; fullscreen"
         ></iframe>
+      </section>
+      <section id="desktopPanel" hidden>
+        <div class="row">
+          <h2>Desktop</h2>
+          <span id="desktopState" role="status"></span>
+          <button id="startDesktop" hidden>Start desktop</button>
+          <button id="expandDesktop" hidden>Full screen</button>
+        </div>
+        <iframe
+          hidden
+          id="desktop"
+          title="Private meeting desktop"
+          allow="fullscreen"
+          referrerpolicy="no-referrer"
+        ></iframe>
+        <small
+          >Temporary desktop. Save your files before leaving the meeting.</small
+        >
       </section>
       <article>
         <section>

@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Sign in · Folio</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100dvh;
+        display: grid;
+        place-items: center;
+        background: #f3f4ec;
+        color: #203e32;
+        font: 16px system-ui;
+      }
+      main {
+        width: min(390px, 92vw);
+        padding: 32px;
+        background: #fffefa;
+        border: 1px solid #dbe2d6;
+        border-radius: 18px;
+      }
+      h1 {
+        font: 42px Georgia;
+        margin: 0 0 6px;
+      }
+      p {
+        color: #58685f;
+        margin: 0 0 32px;
+      }
+      label {
+        font-size: 14px;
+      }
+      input,
+      button {
+        width: 100%;
+        padding: 12px;
+        font: inherit;
+        border: 1px solid #b6c2bc;
+        border-radius: 8px;
+        margin-top: 8px;
+      }
+      input:focus {
+        outline: 2px solid #235845;
+      }
+      button {
+        margin-top: 18px;
+        color: white;
+        background: #235845;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Folio</h1>
+      <p>Meeting administration</p>
+      <form method="post" action="/login">
+        <label
+          >Admin password<input
+            type="password"
+            name="password"
+            autocomplete="current-password"
+            autofocus
+            required
+            maxlength="256"
+        /></label>
+        <button>Sign in</button>
+      </form>
+    </main>
+  </body>
+</html>
