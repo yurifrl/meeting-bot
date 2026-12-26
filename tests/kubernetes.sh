@@ -28,7 +28,7 @@ server {
   }
 }
 NGINX
-docker run -d --network host -v "$PWD/default.conf:/etc/nginx/conf.d/default.conf:ro" \
+docker run -d --name folio-ingress --network host -v "$PWD/default.conf:/etc/nginx/conf.d/default.conf:ro" \
   -v "$PWD/key.pem:/etc/nginx/key.pem:ro" -v "$PWD/cert.pem:/etc/nginx/cert.pem:ro" nginx:alpine
 sleep 2
 url=https://localhost:8443
@@ -40,17 +40,22 @@ agent-browser wait '#createDialog[open]'
 agent-browser fill 'input[name=title]' 'CI desktop'
 agent-browser click '#startCall'
 agent-browser wait '#desktopPanel:not([hidden])'
-for retry in $(seq 1 80); do
+for retry in $(seq 1 40); do
   if agent-browser eval 'document.querySelector("#desktop")?.contentDocument?.querySelector("canvas")?.width === 1280' | grep -qx true; then
     echo 'Authenticated noVNC received the desktop framebuffer'
     break
   fi
   if ((retry % 10 == 0)); then
     agent-browser eval 'document.querySelector("#desktopState")?.textContent'
+    agent-browser eval '(() => {const page=document.querySelector("#desktop").contentWindow;return {url:page.location.pathname,body:page.document.body.innerText.slice(0,70),canvas:page.document.querySelector("canvas")?.width,assets:page.performance.getEntriesByType("resource").map(e=>[e.name.split("/").pop(),e.responseStatus])}})()'
     kubectl -n folio-desktops get pods
   fi
+  if agent-browser eval 'document.querySelector("#desktop")?.contentDocument?.querySelector("button")?.hidden === false' | grep -qx true; then break; fi
   sleep 2
 done
+agent-browser eval 'document.querySelector("#desktop").contentDocument.body.innerText.slice(0,100)'
+docker logs folio-ingress 2>&1 | grep -E '(desktop|vnc|screen|credentials|\.js )' | tail -n 15 || true
+kubectl logs -n folio-desktops -l app=folio-desktop --tail 25
 agent-browser eval 'document.querySelector("#desktop")?.contentDocument?.querySelector("canvas")?.height === 720' | grep -qx true
 [[ "$(kubectl -n folio-desktops get pods -l app=folio-desktop -o name | wc -l)" == 1 ]]
 pod=$(kubectl -n folio-desktops get pods -l app=folio-desktop -o name)
