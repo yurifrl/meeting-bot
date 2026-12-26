@@ -36,7 +36,7 @@ jobs:
           kubectl --context kind-folio-ci get pods -n folio -o wide
           kubectl --context kind-folio-ci get pods -n folio-desktops -o wide
           kubectl --context kind-folio-ci -n folio logs deploy/folio-server -c server --tail 30 || true
-          kubectl --context kind-folio-ci -n folio-desktops logs -l app=folio-desktop --tail 40 || true
+          tail -n 40 "$RUNNER_TEMP/desktop.log" || true
           kubectl --context kind-folio-ci -n folio-desktops get events --sort-by=.lastTimestamp | tail -n 12
           docker logs folio-ingress 2>&1 | grep -E '(desktop|vnc|screen|credentials|\.js )' | tail -n 15 || true
           agent-browser errors || true

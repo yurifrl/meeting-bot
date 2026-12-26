@@ -1,6 +1,6 @@
 FROM ubuntu:24.04 AS desktop
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
- ca-certificates curl xvfb x11vnc novnc websockify openbox python3-tk fonts-dejavu-core \
+ ca-certificates curl tigervnc-standalone-server tigervnc-tools novnc websockify openbox python3-tk fonts-dejavu-core \
  dbus-x11 pulseaudio pulseaudio-utils libasound2-plugins libxdo3 libxtst6 libxrandr2 libxkbcommon-x11-0 \
  libxcb-shape0 libxcb-xfixes0 libxcb-randr0 libxcb-shm0 libxcb-xtest0 libxi6 libgl1 libegl1 libgtk-3-0t64 \
  xterm mousepad thunar netsurf-gtk xdotool tini && apt-get clean && rm -rf /var/lib/apt/lists/*

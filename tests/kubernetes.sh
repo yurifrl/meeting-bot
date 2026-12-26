@@ -45,6 +45,13 @@ agent-browser wait '#createDialog[open]'
 agent-browser fill 'input[name=title]' 'CI desktop'
 agent-browser click '#startCall'
 agent-browser wait '#desktopPanel:not([hidden])'
+# Capture startup errors before Folio reaps a failed pod.
+for attempt in {1..20}; do
+  pod=$(kubectl -n folio-desktops get pods -l app=folio-desktop -o name)
+  if [[ -n "$pod" ]]; then break; fi
+  sleep 1
+done
+kubectl -n folio-desktops logs -f "$pod" --pod-running-timeout=75s > "$RUNNER_TEMP/desktop.log" 2>&1 &
 agent-browser wait '#desktop[src]' --timeout 90000
 agent-browser wait --fn '(() => {
   const frame = document.querySelector("#desktop").contentDocument;
@@ -55,7 +62,6 @@ agent-browser wait --fn '(() => {
 })()' --timeout 45000
 echo 'Authenticated noVNC received the desktop framebuffer'
 [[ "$(kubectl -n folio-desktops get pods -l app=folio-desktop -o name | wc -l)" == 1 ]]
-pod=$(kubectl -n folio-desktops get pods -l app=folio-desktop -o name)
 meeting=${pod#pod/folio-}
 [[ "$(curl --cacert cert.pem -sS -o /dev/null -w '%{http_code}' "$url/$meeting/desktop")" == 401 ]]
 [[ "$(curl --cacert cert.pem -sS -o /dev/null -w '%{http_code}' -X POST -H "Origin: $url" -H 'X-Studio: 1' "$url/$meeting/credentials")" == 401 ]]
