@@ -1,5 +1,19 @@
 # Folio
 
+## Personal Kubernetes deployment
+
+Open [Folio administration](https://folio.syscd.space/) on the personal tailnet and sign in with the Folio admin password. Create a meeting with just a title to open a Linux desktop. Add a Google Meet link to also request transcription. The bot signs in automatically using its configured account. It runs headless and has no access to the desktop's display, keyboard or audio.
+
+Each meeting gets a new, temporary desktop pod. Folio serves its noVNC iframe over the same authenticated HTTPS origin, including the WebSocket. The existing gateway handles tailnet access. Desktops have no public Service, Tailscale sidecar, Kubernetes token or Google credentials.
+
+Ending the meeting deletes its pod. When Google Meet reports the bot is alone, Folio waits 90 seconds before cleanup. For a desktop-only meeting the timer starts when the last visible admin page stops reporting presence. Use **Start desktop** to get a fresh desktop. Desktop files disappear when the pod stops, including on a Folio server restart. Notes and transcripts live in PostgreSQL on a separate persistent volume.
+
+### Deployment and verification
+
+The [Folio Application](https://github.com/yurifrl/home-systems/blob/main/k8s/applications/folio.yaml) combines this repository's Helm chart with the personal cluster's gateway and External Secrets configuration. The server reads `ADMIN_PASSWORD`, `GOOGLE_ACCOUNT_1_EMAIL` and `GOOGLE_ACCOUNT_1_PASSWORD` from its Secret. The database uses `DB_PASSWORD` from the same vault item. No account values belong in Git or image builds.
+
+[Publish Folio](.github/workflows/deploy.yml) builds `meeting-bot` and `meeting-desktop` for amd64 and arm64 and pins the pair in [k8s/values.yaml](k8s/values.yaml). Argo CD tracks main. Run [Verify Folio on Kubernetes](.github/workflows/verify.yml) to exercise the published images in an isolated cluster with a disposable password and no Google account. The test checks authentication, desktop rendering and idle deletion.
+
 ## Google Meet on local Kubernetes
 
 Open the [new meeting form](http://127.0.0.1:14782/?new=meet) and follow the [Meet instructions](meet/README.md). The `folio` namespace on the Apple Container cluster `folio-meet` runs the web server and headless Chromium together, plus the transcriber, workspace worker, Whisper and PostgreSQL. The Mac only needs network forwarding for these URLs. Leave the Mac app and Compose stopped.
@@ -61,7 +75,7 @@ HF_HOME="$PWD/.local/hf" .local/venv/bin/python -c 'from faster_whisper import W
 bun start
 ```
 
-## Security and scope
+## Local lab security and scope
 
 This is single-user software for a trusted Mac. The local operator can control every active desktop. Keep port 4781 private to the Mac. Keep test desktops free of sensitive accounts.
 

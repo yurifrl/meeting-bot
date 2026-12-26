@@ -14,6 +14,9 @@ export function desktopPod(id, image, password) {
     spec: {
       automountServiceAccountToken: false,
       enableServiceLinks: false,
+      // Desktop egress is denied. Fail resolver requests locally without delays.
+      dnsPolicy: "None",
+      dnsConfig: { nameservers: ["127.0.0.1"] },
       restartPolicy: "Never",
       activeDeadlineSeconds: 43200,
       terminationGracePeriodSeconds: 5,

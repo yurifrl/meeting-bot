@@ -55,8 +55,14 @@ jobs:
           fi
           docker push "$TAG"
 
-  publish:
+  verify:
     needs: build
+    uses: ./.github/workflows/verify.yml
+    with:
+      candidate: true
+
+  publish:
+    needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: write

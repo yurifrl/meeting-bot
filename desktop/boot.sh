@@ -23,5 +23,24 @@ else
   pactl set-default-source meeting.monitor
   set -- --web=/usr/share/novnc
 fi
-x11vnc -display :99 -localhost -forever -shared -passwdfile "$XDG_RUNTIME_DIR/pass" -rfbport 5900 -noxdamage -nosel &
+# Only websockify connects to X11's VNC server. The isolated desktop has no DNS.
+x11vnc -display :99 -localhost -no6 -nolookup -forever -shared \
+  -passwdfile "$XDG_RUNTIME_DIR/pass" -rfbport 5900 -noxdamage -nosel &
+# Keep the readiness port closed until the display can actually serve a client.
+python3 - <<'PY'
+import socket
+import time
+
+deadline = time.monotonic() + 15
+while time.monotonic() < deadline:
+    try:
+        with socket.create_connection(("127.0.0.1", 5900), timeout=2) as client:
+            if client.makefile("rb").read(4) == b"RFB ":
+                break
+    except OSError:
+        pass
+    time.sleep(0.25)
+else:
+    raise SystemExit("Desktop did not send the RFB greeting")
+PY
 exec websockify "$@" 6080 127.0.0.1:5900
