@@ -40,14 +40,36 @@ agent-browser wait '#createDialog[open]'
 agent-browser fill 'input[name=title]' 'CI desktop'
 agent-browser click '#startCall'
 agent-browser wait '#desktopPanel:not([hidden])'
-for retry in $(seq 1 40); do
+agent-browser wait '#desktop[src]' --timeout 90000
+desktop_ip=$(kubectl -n folio-desktops get pods -l app=folio-desktop -o jsonpath='{.items[0].status.podIP}')
+kubectl -n folio exec deploy/folio-server -c server -- bun -e '
+const ws = new WebSocket("ws://" + process.argv[1] + ":6080/websockify", ["binary"]);
+ws.binaryType = "arraybuffer";
+ws.onopen = () => console.log("Connected to websockify");
+ws.onmessage = ({data}) => {
+  console.log("Received desktop greeting", data.byteLength, new TextDecoder().decode(data).startsWith("RFB"));
+  ws.close();
+};
+ws.onerror = e => console.log("WebSocket error", e.message);
+ws.onclose = e => { console.log("Desktop closed", e.code); process.exit(0) };
+setTimeout(()=>{ console.log("No desktop greeting");process.exit(0) },5000);
+' "$desktop_ip"
+kubectl -n folio-desktops exec "$(kubectl -n folio-desktops get pods -l app=folio-desktop -o name)" -- python3 -c '
+import socket
+try:
+    with socket.create_connection(("127.0.0.1",5900),5) as s:
+        print("RFB available",s.recv(12).startswith(b"RFB"))
+except OSError as err:
+    print("RFB unavailable",err)
+'
+for retry in $(seq 1 12); do
   if agent-browser eval 'document.querySelector("#desktop")?.contentDocument?.querySelector("canvas")?.width === 1280' | grep -qx true; then
     echo 'Authenticated noVNC received the desktop framebuffer'
     break
   fi
   if ((retry % 10 == 0)); then
     agent-browser eval 'document.querySelector("#desktopState")?.textContent'
-    agent-browser eval '(() => {const page=document.querySelector("#desktop").contentWindow;return {url:page.location.pathname,body:page.document.body.innerText.slice(0,70),canvas:page.document.querySelector("canvas")?.width,assets:page.performance.getEntriesByType("resource").map(e=>[e.name.split("/").pop(),e.responseStatus])}})()'
+    agent-browser eval '(() => {const page=document.querySelector("#desktop").contentWindow;return {url:page.location.pathname,body:page.document.body.innerText.slice(0,70),canvases:Array.from(page.document.querySelectorAll("canvas"),c=>[c.width,c.height]),assets:page.performance.getEntriesByType("resource").map(e=>[e.name.split("/").pop(),e.responseStatus])}})()'
     kubectl -n folio-desktops get pods
   fi
   if agent-browser eval 'document.querySelector("#desktop")?.contentDocument?.querySelector("button")?.hidden === false' | grep -qx true; then break; fi
@@ -55,7 +77,7 @@ for retry in $(seq 1 40); do
 done
 agent-browser eval 'document.querySelector("#desktop").contentDocument.body.innerText.slice(0,100)'
 docker logs folio-ingress 2>&1 | grep -E '(desktop|vnc|screen|credentials|\.js )' | tail -n 15 || true
-kubectl logs -n folio-desktops -l app=folio-desktop --tail 25
+kubectl logs -n folio-desktops -l app=folio-desktop --tail 65
 agent-browser eval 'document.querySelector("#desktop")?.contentDocument?.querySelector("canvas")?.height === 720' | grep -qx true
 [[ "$(kubectl -n folio-desktops get pods -l app=folio-desktop -o name | wc -l)" == 1 ]]
 pod=$(kubectl -n folio-desktops get pods -l app=folio-desktop -o name)
