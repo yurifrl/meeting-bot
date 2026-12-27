@@ -153,11 +153,13 @@ kubectl -n folio-desktops wait --for=delete "$pod" --timeout=140s
 listener=(kubectl -n folio exec -i deployment/folio-server -c server --)
 mkdir meet
 cp -R "$GITHUB_WORKSPACE"/tests/meet/. meet/
+CGO_ENABLED=0 go build -C "$GITHUB_WORKSPACE/lab/relay" -o "$PWD/meet/relay" .
 openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=localhost \
   -keyout meet/key.pem -out meet/cert.pem -days 1 2>/dev/null
 openssl x509 -in meet/cert.pem -pubkey -noout | openssl pkey -pubin -outform der | \
   openssl dgst -sha256 -binary | openssl base64 -A > meet/pin
 tar -cf - meet | "${listener[@]}" tar -C /tmp -xf -
+"${listener[@]}" env FOLIO_RELAY=loopback-only /tmp/meet/relay </dev/null &
 "${listener[@]}" bun /tmp/meet/server.js </dev/null &
 "${listener[@]}" timeout 10s sh -ec 'until test -s /tmp/meet/phase; do sleep 0.1; done'
 curl --cacert cert.pem -fsS -c cookies -H "Origin: $url" --data-urlencode "password=$password" "$url/login"
@@ -165,10 +167,14 @@ api() {
   curl --cacert cert.pem -fsS -b cookies -H "Origin: $url" -H 'X-Studio: 1' "$@"
 }
 meeting=$(api --json '{"title":"CI speech","link":"https://meet.google.com/aaa-bbbb-ccc"}' "$url/meetings" | jq -er .)
+pod="pod/folio-$meeting"
+phase() {
+  printf '%s' "$1" | "${listener[@]}" sh -c 'cat > /tmp/meet/phase'
+}
 wait_for_call() {
-  for attempt in {1..60}; do
+  for attempt in {1..100}; do
     call=$(api "$url/$meeting")
-    if jq -e '.connection | .errors != {} or .freefall.state == "error" or .freefall.state == "local"' <<<"$call" >/dev/null; then break; fi
+    if jq -e '.connection | .errors != {} or .presentation.error or .freefall.state == "error" or .freefall.state == "local"' <<<"$call" >/dev/null; then break; fi
     if jq -e "$1" <<<"$call" >/dev/null; then return; fi
     if jq -e '.connection.active == false' <<<"$call" >/dev/null; then break; fi
     sleep 1
@@ -176,24 +182,47 @@ wait_for_call() {
   jq '{connection,desktop,segments}' <<<"$call"
   return 1
 }
-wait_for_call '.connection.admitted and .desktop == "ready" and (.segments | length > 0)'
-jq '.segments' <<<"$call"
-jq -e '(.segments | length == 1) and .connection.freefall == {"state":"ready"} and
-  (.segments[0] | .speaker == "Google Meet" and .lang == "en" and (.body | test("open.*browser"; "i")))' <<<"$call"
-echo "Whisper saved unaddressed speech without captions or desktop actions"
-"${listener[@]}" sh -c 'echo open > /tmp/meet/phase'
+check_audio() {
+  wait_for_call ".connection.admitted and (.segments | length >= $1)"
+  jq '.segments[-1]' <<<"$call"
+  jq -e --argjson count "$1" '(.segments | length == $count) and .desktop == "stopped"
+    and .connection.freefall == {"state":"ready"}
+    and (.segments[-1] | .speaker == "Google Meet" and .lang == "en" and (.body | test("open.*browser"; "i")))' <<<"$call"
+  [[ -z "$(kubectl -n folio-desktops get "$pod" --ignore-not-found -o name)" ]]
+}
+check_audio 1
+echo "Whisper saved private speaker playback without captions or a desktop"
+phase rtc
+check_audio 2
+echo "Whisper separately saved the incoming WebRTC track without a desktop"
+open_admin
+agent-browser set viewport 1440 1040
+agent-browser wait '#startDesktop:not([hidden]):enabled'
+agent-browser wait '#shareScreen:enabled'
+agent-browser wait --fn 'document.querySelector("#desktop").hidden && !document.querySelector("#desktop").hasAttribute("src")'
+agent-browser screenshot "$RUNNER_TEMP/folio-demand-1440x1040.png"
+agent-browser close
+[[ -z "$(kubectl -n folio-desktops get "$pod" --ignore-not-found -o name)" ]]
+phase share
+wait_for_call '.desktop == "ready" and .connection.presentation.state == "sharing"'
+echo "A chat command started the desktop and delivered a nonblank video frame to the call"
+phase caption
 wait_for_call '.connection.freefall | .state == "ready" and .message != null'
-pod="pod/folio-$meeting"
+jq -e '(.segments | length == 3) and
+  (.segments[-1] | .speaker == "Test speaker" and .lang == null and .body == "Hey, Folio, open a browser.")' <<<"$call"
 kubectl -n folio-desktops exec "$pod" -c gateway -- sh -ec \
   'swaymsg -s "$XDG_RUNTIME_DIR"/sway-ipc.*.sock -r -t get_tree' | \
   jq -e '.. | objects | select(.app_id? == "netsurf-gtk" and .focused) | .app_id'
-echo "Freefall focused the browser on a new addressed chat command with admin closed"
+echo "A saved, addressed caption triggered Freefall and focused NetSurf with admin closed"
 open_admin
 agent-browser set viewport 1440 1040
 agent-browser wait --fn 'document.querySelector("#desktop")?.contentDocument?.querySelector("canvas[data-live]") && /browser/i.test(document.querySelector("#feed").innerText)' --timeout 45000
 agent-browser screenshot "$RUNNER_TEMP/folio-speech-1440x1040.png"
 agent-browser close
-"${listener[@]}" sh -c 'echo leave > /tmp/meet/phase'
+phase stop
+wait_for_call '.connection.presentation.state == "idle" and .desktop == "ready"'
+# The fixture only posts the leave message after the actual video track ends.
+phase leave
 wait_for_call '.connection | .active == false and .state == "Disconnected" and .leaveReason == "Left Meet on request"'
 kubectl -n folio-desktops wait --for=delete "$pod" --timeout=60s
 echo "The Listener ignored old chat, acted on a new leave command and removed the desktop"

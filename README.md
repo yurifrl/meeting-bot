@@ -4,7 +4,7 @@
 
 Open [Folio administration](https://folio.syscd.space/) on the personal tailnet and sign in with the Folio admin password. Create a meeting with just a title to open a Linux desktop. Add a Google Meet link to also request transcription. The bot signs in automatically using its configured account. The Listener runs headlessly and can present this meeting’s desktop on request.
 
-Each meeting gets a new, temporary desktop pod. The existing gateway handles tailnet access. Desktops have no public Service, Tailscale sidecar, Kubernetes token or Google credentials.
+Joining Meet starts transcription and chat without a desktop. The first request to share the screen, use Freefall or start the desktop creates one temporary pod for that meeting. The first request may take longer while Kubernetes starts the pod. Opening admin alone leaves the desktop stopped. The existing gateway handles tailnet access. Desktops have no public Service, Tailscale sidecar, Kubernetes token or Google credentials.
 
 The [TailRemote desktop](desktop/README.md) opens in the admin page. Its headless Sway display streams H.264 through Folio’s authenticated WebSocket. Use a browser with H.264 WebCodecs support. Click the desktop to type, or tap **Keyboard** on a touchscreen. Use **Paste** or Ctrl/⌘+V for plain text. People watching the share can see any text you paste.
 
@@ -14,10 +14,11 @@ Once the Listener is admitted, anyone in the meeting can send these messages in 
 
 | Message | Result |
 | --- | --- |
-| `@Folio share screen` | Present the meeting’s TailRemote desktop. This uses one of its two viewer slots. |
+| `@Folio start desktop` | Start the desktop without presenting. Repeated requests use the same desktop. |
+| `@Folio share screen` | Start the desktop if needed and present it in Meet. This uses one of its two viewer slots. |
 | `@Folio open a browser` | Freefall opens NetSurf inside this meeting’s desktop. Try `@Folio open https://example.com/ in the browser` to visit a public page. |
 | `@Folio write me a poem` | Freefall opens Mousepad and types into a new document. Share the desktop to see it in Meet. |
-| `@Folio stop sharing` | Stop the presentation and keep transcribing. |
+| `@Folio stop sharing` | Cancel a pending share or stop an active presentation. Keep the desktop and transcription running. |
 | `@Folio leave` | Leave the call and finish saving the transcript. Rejoin explicitly with **Reconnect** or submit a fresh Meet link. |
 
 You can also say “Folio, write me a poem.” The name and request must appear together in a saved Whisper segment or Meet caption. The Listener forwards addressed requests to Freefall inside the meeting desktop. Opening the browser works locally without a model key. Navigation and writing send the desktop screen and request to the configured vision provider. Inform participants before enabling it. See [Meet setup and privacy](meet/README.md).
@@ -32,7 +33,7 @@ The [Folio Application](https://github.com/yurifrl/home-systems/blob/main/k8s/ap
 
 [Publish Folio](.github/workflows/deploy.yml) builds `meeting-bot` and `meeting-desktop` for amd64 and arm64 and pins the pair in [k8s/values.yaml](k8s/values.yaml). Argo CD tracks main. [Verify Folio on Kubernetes](.github/workflows/verify.yml) runs before publication in an isolated cluster. It checks authentication, desktop rendering, remote text entry, phone sizing and idle deletion.
 
-A [simulated call](tests/meet/call.html) also plays synthetic speech in the headless Listener with no captions or incoming tracks. The test checks that Whisper saves the words in PostgreSQL, unaddressed speech leaves the desktop alone, a new chat command opens the browser with admin closed, and `@Folio leave` removes the desktop. The simulated pages run on loopback with dummy credentials. A live call is still needed to verify Google admission, its current controls and incoming WebRTC delivery.
+A [simulated call](tests/meet/call.html) plays synthetic speech twice, first through the private speaker and then over a real WebRTC connection using the [local TURN relay](lab/relay). It checks two Whisper rows in PostgreSQL with no captions or desktop. A chat request then starts the desktop and shares a video frame. A separate addressed caption opens the browser via Freefall while admin is closed. The test stops the video track, leaves via chat and verifies pod deletion. The simulated pages and relay run on loopback with dummy credentials. A live call is still needed to check Google admission and changes to Meet’s interface.
 
 ## Google Meet on local Kubernetes
 

@@ -2,6 +2,8 @@
 <title>Folio test call</title>
 <button aria-label="Leave call">Leave</button>
 <button aria-label="People">2</button>
+<button id="present" aria-label="Present now">Present</button>
+<video muted playsinline></video>
 <div data-participant-id="test">Speaker</div>
 <button id="chat" aria-label="Chat with everyone" aria-expanded="false">
   Chat
@@ -10,7 +12,7 @@
   <div data-message-id="history"><p data-message-text>@Folio leave</p></div>
   <textarea data-panel-focus-target></textarea>
 </section>
-<!-- No captions or direct tracks. The private speaker must work.
+<!-- Play once through the private speaker and once through a WebRTC peer.
      The recording has no wake word. It must never launch an app.
      espeak-ng -v en-us -s 128 -w full.wav 'Hey Folio, open a browser.'
      ffmpeg -ss 1.1 -i full.wav -ar 16000 -ac 1 -map_metadata -1 -bitexact command.wav -->
@@ -18,24 +20,118 @@
 <script>
   const chat = document.querySelector("#chat");
   const panel = document.querySelector("section");
+  const present = document.querySelector("#present");
+  const people = document.querySelector('[aria-label="People"]');
+  const video = document.querySelector("video");
+  const original = navigator.mediaDevices.getDisplayMedia;
+  let stopped = false;
+  present.onclick = async () => {
+    const stream = await navigator.mediaDevices.getDisplayMedia({
+      video: true,
+    });
+    const [track] = stream.getVideoTracks();
+    if (!track || stream.getTracks().length !== 1) return;
+    track.addEventListener("ended", () => {
+      stopped =
+        track.readyState === "ended" &&
+        navigator.mediaDevices.getDisplayMedia === original;
+      present.ariaLabel = "Present now";
+      people.textContent = "2";
+      video.srcObject = null;
+    });
+    video.srcObject = stream;
+    await video.play();
+    // Meet only confirms presentation after receiving a nonblank desktop.
+    const canvas = document.createElement("canvas");
+    canvas.width = 1280;
+    canvas.height = 1;
+    const ctx = canvas.getContext("2d");
+    function checkFrame() {
+      if (track.readyState !== "live") return;
+      ctx.drawImage(video, 0, -360);
+      const pixels = ctx.getImageData(0, 0, 1280, 1).data;
+      if (
+        video.videoWidth !== 1280 ||
+        video.videoHeight !== 720 ||
+        !new Uint32Array(pixels.buffer).some((p, _, row) => p !== row[0])
+      ) {
+        video.requestVideoFrameCallback(checkFrame);
+        return;
+      }
+      present.ariaLabel = "Stop presenting";
+      people.textContent = "3";
+    }
+    video.requestVideoFrameCallback(checkFrame);
+  };
+
+  // The source is connected only to the sender. No speaker or captions can
+  // provide the second transcript. Relay traffic stays in this pod.
+  async function incomingTrack() {
+    const config = {
+      iceTransportPolicy: "relay",
+      iceServers: [
+        {
+          urls: "turn:127.0.0.1:4790?transport=tcp",
+          username: "call",
+          credential: "loopback-only",
+        },
+      ],
+    };
+    const sender = new RTCPeerConnection(config);
+    const receiver = new RTCPeerConnection(config);
+    const ctx = new AudioContext();
+    const destination = ctx.createMediaStreamDestination();
+    const source = ctx.createBufferSource();
+    const bytes = await (await fetch("/command.wav")).arrayBuffer();
+    source.buffer = await ctx.decodeAudioData(bytes);
+    source.connect(destination);
+    sender.onicecandidate = ({ candidate }) =>
+      candidate && receiver.addIceCandidate(candidate);
+    receiver.onicecandidate = ({ candidate }) =>
+      candidate && sender.addIceCandidate(candidate);
+    sender.addTrack(destination.stream.getAudioTracks()[0], destination.stream);
+    await sender.setLocalDescription(await sender.createOffer());
+    await receiver.setRemoteDescription(sender.localDescription);
+    await receiver.setLocalDescription(await receiver.createAnswer());
+    await sender.setRemoteDescription(receiver.localDescription);
+    while (sender.connectionState !== "connected")
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    source.start(ctx.currentTime + 0.7);
+  }
+  const messages = {
+    share: "@Folio share screen",
+    stop: "@Folio stop sharing",
+    leave: "@Folio leave",
+  };
   chat.onclick = () => {
     chat.ariaExpanded = "true";
     panel.hidden = false;
     setTimeout(() => document.querySelector("audio").play(), 1000);
+    let phase = "listen";
     const poll = setInterval(async () => {
       const action = (
         await (await fetch("/phase", { cache: "no-store" })).text()
       ).trim();
-      if (
-        !["open", "leave"].includes(action) ||
-        panel.querySelector(`[data-message-id="${action}"]`)
-      )
+      if (!action || phase === action) return;
+      if (action === "leave" && !stopped) return;
+      phase = action;
+      if (action === "rtc") return incomingTrack();
+      if (action === "caption") {
+        // After the audio overlap window, exercise the same saved-segment
+        // callback that routes an addressed Whisper result to Freefall.
+        setTimeout(() => {
+          document.body.insertAdjacentHTML(
+            "beforeend",
+            '<div role="region" aria-label="Captions"><div><div><span>Test speaker</span></div><div>Hey, Folio, open a browser.</div></div></div>',
+          );
+        }, 6500);
         return;
+      }
+      if (!Object.hasOwn(messages, action)) return;
       if (action === "leave") clearInterval(poll);
       const row = panel.firstElementChild.cloneNode(true);
       row.dataset.messageId = action;
-      row.firstElementChild.textContent =
-        action === "open" ? "@Folio open a browser" : "@Folio leave";
+      row.firstElementChild.textContent = messages[action];
       panel.append(row);
     }, 500);
   };
