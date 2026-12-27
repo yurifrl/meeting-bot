@@ -21,3 +21,23 @@ create table if not exists processed(
 create table if not exists presence(
  meeting uuid references meetings, role text, seen timestamptz default now(), primary key(meeting,role)
 );
+
+-- Retire the unused port registry on existing installations. Match only
+-- Folio's original empty table and its exact sequence. Never cascade.
+do $retire$
+begin
+ if exists (
+   select 1 from information_schema.columns
+   where table_schema='public' and table_name='desktops'
+   having count(*)=2
+     and bool_or(column_name='meeting' and data_type='uuid')
+     and bool_or(column_name='port' and data_type='integer'
+                 and column_default='nextval(''desktop_ports''::regclass)')
+ ) then
+   if not exists (select 1 from public.desktops) then
+     drop table public.desktops;
+     drop sequence public.desktop_ports;
+   end if;
+ end if;
+end
+$retire$;

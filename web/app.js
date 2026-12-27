@@ -519,7 +519,7 @@ async function refresh() {
         n.hidden = true;
       $("#mobile").replaceChildren(
         new Option("Meetings", ""),
-        new Option("＋ New meeting", "new"),
+        new Option("+ New meeting", "new"),
       );
       $("#mobile").options[0].disabled = true;
       if (!$("dialog").open) $("#new").click();
@@ -529,7 +529,7 @@ async function refresh() {
     if (listKey !== JSON.stringify(list)) {
       listKey = JSON.stringify(list);
       $("nav").replaceChildren();
-      $("#mobile").replaceChildren(new Option("＋ New meeting", "new"));
+      $("#mobile").replaceChildren(new Option("+ New meeting", "new"));
       for (const item of list) {
         const b = el("button", item.title);
         if (id === item.id) b.className = "active";

@@ -399,6 +399,9 @@ button:disabled {
 #desktopPanel {
   padding: 12px 4% 0;
 }
+#desktopPanel a {
+  color: var(--pine);
+}
 #desktopState {
   color: var(--soft);
   font-size: 13px;

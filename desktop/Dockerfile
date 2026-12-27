@@ -15,7 +15,11 @@ RUN patch -p1 < folio.patch && \
  cmake --build build --target tailremote --parallel 3 && build/tailremote --version
 
 FROM oven/bun:1.4.4 AS bun
-FROM ubuntu:24.04 AS desktop
+FROM ubuntu:24.04 AS base
+# Use the default Adwaita theme. Omit Ubuntu’s extra file-type icons.
+RUN echo 'path-exclude=/usr/share/icons/Humanity/*' > /etc/dpkg/dpkg.cfg.d/folio-icons
+
+FROM base AS desktop
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
  sway swaybg dbus-daemon mousepad thunar fonts-dejavu-core adwaita-icon-theme tini \
  libx264-164 libxkbcommon0 libssl3t64 libpam0g libpipewire-0.3-0t64 libei1 && rm -rf /var/lib/apt/lists/*
@@ -33,7 +37,7 @@ ENTRYPOINT ["/usr/bin/tini","--"]
 CMD ["bash","/opt/folio/boot.sh"]
 
 # Only the local desktop lab needs the automation driver.
-FROM ubuntu:24.04 AS lab
+FROM base AS lab
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
  ca-certificates curl openbox xvfb python3-tk fonts-dejavu-core \
  dbus-x11 pulseaudio pulseaudio-utils libasound2-plugins libxdo3 libxtst6 libxrandr2 libxkbcommon-x11-0 \
