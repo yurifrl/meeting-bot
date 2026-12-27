@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Folio · DeskDive architecture</title>
+  <title>Folio · TailRemote and DeskDive</title>
   <script src="deskdive-data.js"></script>
   <script async src="https://cdn.tailwindcss.com?plugins=typography"></script>
   <style>
@@ -62,7 +62,8 @@
     main h2 {font:normal clamp(25px,2.1vw,33px)/1.22 Georgia,serif;letter-spacing:-.02em}
     article>p {margin:7px 0 20px;max-width:940px;color:#43565b}
     .compare {display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:14px}
-    .compare section {background:white;padding:18px;border:1px solid var(--line);border-radius:10px}
+    #timeline>svg {display:block;width:100%;height:auto;margin-top:16px}
+    .compare section {min-width:0;background:white;padding:18px;border:1px solid var(--line);border-radius:10px}
     .facts {display:grid;grid-template-columns:repeat(3,1fr);gap:26px}
     main h3 {font-size:16px;font-weight:650;margin-bottom:5px}
     .facts section {border-top:2px solid var(--focus);padding-top:13px}
@@ -74,25 +75,25 @@
     details li {margin:5px 0}
     details a {display:inline-block}
     code,pre {font:13px/1.6 var(--mono)}
-    code {color:#21394a;background:#e8edea;padding:2px 4px;border-radius:4px}
+    code {overflow-wrap:anywhere;color:#21394a;background:#e8edea;padding:2px 4px;border-radius:4px}
     main pre {font:13px/1.6 var(--mono);background:#192c34;color:#eff4ef; padding:18px;border-radius:11px;white-space:pre-wrap;overflow-wrap:anywhere}
     footer {padding-top:20px; color:var(--mute); font-size:13px; border-top:1px solid #cbd4d0}
     .proof {font-size:13px;line-height:1.45;margin:11px 4px 0;color:#61391e}
     .proof strong {color:#8b380f}
-    @media(max-width:1130px) {
+    @media(max-width:1260px) {
       .scale {padding:9px 12px;gap:14px}
       .intro {max-width:570px}
       .steps button {font-size:13px;padding:7px 9px}
       .controls {gap:10px;margin-top:17px}
     }
-    @media(max-width:850px) {
+    @media(max-width:930px) {
       .facts,.compare {grid-template-columns:1fr; gap:14px}
       .scale {width:100%;justify-content:space-between}
       .stat {padding-left:12px}
       .scale output {font-size:18px}
       .intro {max-width:100%}
       main {max-width:700px; width:92%;padding-top:16px}
-      #map,.legend {display:none}
+      #map,.controls .legend {display:none}
       .mobile {display:grid;gap:12px;padding:15px}
       .mobile section {background:var(--shade);border-radius:10px;padding:13px 15px;border-left:3px solid var(--accent)}
       .mobile p {font-size:14px;color:#32474d}
@@ -118,6 +119,34 @@
       .route {padding:9px 20px}
       .proof {font-size:12px;margin-top:7px}
     }
+    .mode-switch {display:flex;gap:2px;padding:3px;background:#e3e8e6;border-radius:9px}
+    .mode-switch button {font-size:13px;font-weight:550;color:#43555d;padding:4px 12px;border-radius:6px}
+    .mode-switch button[aria-pressed=true] {color:#fff;background:#163a39}
+    .mode-switch button[aria-pressed=false]:hover {background:white}
+    .brand {flex-wrap:wrap}
+    .legend i.dash {background:repeating-linear-gradient(to right,currentColor 0 4px,transparent 4px 6px);height:2px}
+    body[data-mode=current] .legend .next {display:none}
+    #map .planned .face,#map .planned path[stroke-width="2"] {stroke-dasharray:6 4}
+    @media(max-width:1200px) {
+      .brand {gap:7px}
+      .mode-switch button {padding:5px 10px}
+    }
+    @media(max-width:930px) {
+      .mode-switch {width:100%;margin-top:7px}
+      .mode-switch button {flex:1;padding:8px}
+      .steps button {line-height:1.3}
+      body[data-mode=proposed] .steps {grid-template-columns:repeat(4,minmax(0,1fr))}
+      .scale label,.stat span {font-size:11px}
+    }
+    @media(max-width:430px) {
+      .scale {gap:6px}
+      .stat {padding-left:8px}
+      .counter {gap:2px}
+      body[data-mode=proposed] .steps {grid-template-columns:repeat(2,minmax(0,1fr))}
+    }
+    @media(prefers-reduced-motion:reduce) {
+      #map .node,#map .edge {transition:none}
+    }
   </style>
 </head>
 <body>
@@ -130,47 +159,50 @@
           <path d="M8 20V8h12M8 14h9" fill="none" stroke="#f9f7ec" stroke-width="2.5" stroke-linecap="round"/>
           <circle cx="19.5" cy="19.5" r="2.5" fill="#f39b6d"/>
         </svg>
-        <b>Folio</b><span class="eyebrow">Proposed architecture · Kubernetes</span>
+        <b>Folio</b><span class="eyebrow">Kubernetes architecture</span>
+        <nav class="mode-switch" aria-label="Architecture">
+          <button data-view="current" type="button">Current code</button>
+          <button data-view="proposed" type="button">With DeskDive</button>
+        </nav>
       </div>
-      <h1>One meeting, two independent bots</h1>
-      <p class="intro">One Rust binary handles calls across tenants. A second runs inside each Linux desktop.</p>
+      <h1></h1>
+      <p class="intro"></p>
     </div>
     <section class="scale" aria-label="Illustrative concurrency, up to the chart quota of eight desktops">
       <div>
-        <label for="calls">Meetings (1–8)</label>
+        <label for="calls">Linked calls (1–8)</label>
         <div class="counter">
           <button id="minus" aria-label="One fewer meeting">−</button>
-          <output id="calls">3</output>
+          <output id="calls" aria-live="polite">1</output>
           <button id="plus" aria-label="One more meeting">+</button>
         </div>
       </div>
-      <div class="stat"><span>Meet sessions</span><output id="sessions">6</output></div>
-      <div class="stat"><span>Desktop pods</span><output id="pods">3</output></div>
+      <div class="stat"><span>Meet sessions</span><output id="sessions" aria-live="polite">1</output></div>
+      <div class="stat"><span>Desktop pods</span><output id="pods" aria-live="polite">1</output></div>
     </section>
   </header>
   <div class="controls flex flex-wrap items-center justify-between">
     <nav class="steps" aria-label="Highlight a path"></nav>
-    <div class="legend flex items-center">
+    <div class="legend">
       <span><i style="--route:var(--blue)"></i>Transcript</span>
-      <span><i style="--route:var(--rust)"></i>Desktop control</span>
-      <span><i style="--route:var(--green)"></i>Screen</span>
+      <span class="next"><i style="--route:var(--rust)"></i>Observation</span>
+      <span><i style="--route:var(--green)"></i>Screen + input</span>
+      <span class="next"><i class="dash"></i>Proposed</span>
     </div>
   </div>
   <div class="sheet">
     <svg id="map" viewBox="0 0 1288 642" role="img" aria-labelledby="map-title map-caption">
-      <title id="map-title">Proposed Folio architecture for one active meeting</title>
-      <desc id="map-caption">Two bots independently join Google Meet. One sends incoming audio to Whisper. The other calls desktopd in a single Linux pod via authenticated gRPC. An operator and the presenter see that display through different viewer sessions.</desc>
     </svg>
     <div class="mobile"></div>
     <div class="route"></div>
   </div>
-  <p class="proof"><strong>Needs a live test</strong> · Can headless Chrome B publish just its viewer tab as a native Meet presentation? The operator can still open the desktop if sharing is blocked.</p>
+  <p class="proof"></p>
   <article aria-live="polite" aria-atomic="true">
     <h2></h2><p></p><div class="facts"></div>
   </article>
   <div id="extra"></div>
   <footer>
-    <span>Per meeting · Two admitted bot roles and one desktop pod. Eight pods is the chart quota.</span>
+    <span></span>
     <a href="deskdive-session.svg" target="_blank" rel="noopener">Open the lifecycle diagram ↗</a>
   </footer>
   <noscript>Open <a href="deskdive-session.svg">the lifecycle diagram</a> to view the architecture without JavaScript.</noscript>
@@ -200,19 +232,21 @@
         fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${icons[key]}</svg>`;
   }
   function participants() {
+    const [room, listener, line1, line2, other, caption] = view.participants;
+    const tone = proposed ? colors.rust[0] : "#51646b";
     return `<g class="node" data-id="meet" data-flow="join">
       ${rect(24,186,246,298,"#f7f9f9","#9caeae",14,'class="face"')}
       ${icon("meet",42,203,"#243942")}
-      ${label(75,222,"Google Meet",21,"#243942",630)}
+      ${label(75,222,room,21,"#243942",630)}
       ${rect(41,237,212,49,"#e3edff","none",9)}
       ${icon("wave",54,250,colors.blue[0],20)}
-      ${label(86,267,"Listener",17,colors.blue[0],600)}
-      ${label(44,319,"Same meeting link",15,"#33484f",570)}
-      ${label(44,342,"Separate bot accounts",15)}
-      ${rect(41,369,212,57,"#ffeadc","none",9)}
-      ${icon("monitor",54,388,colors.rust[0],20)}
-      ${label(86,404,"Presenter",17,colors.rust[0],600)}
-      ${label(45,460,"Shared screen",15,colors.green[0],600)}
+      ${label(86,267,listener,17,colors.blue[0],600)}
+      ${label(44,319,line1,15,"#33484f",570)}
+      ${label(44,342,line2,15)}
+      ${rect(41,369,212,57,proposed ? "#ffeadc" : "#e9eeed","none",9)}
+      ${icon("monitor",54,388,tone,20)}
+      ${label(86,404,other,17,tone,600)}
+      ${label(44,456,caption,15,proposed ? colors.green[0] : tone,550)}
     </g>`;
   }
   const label = (x,y,text,size=15,color="#364f57",weight=450,extra="") =>
@@ -222,10 +256,10 @@
     `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" fill="${fill}" stroke="${stroke}" stroke-width="1.4" ${attr}/>`;
   function card([id,x,y,w,h,symbol,title,caption,tone,target]) {
     const [color,shade,stroke] = colors[tone];
-    const inset = data.labels[id] ? 26 : 0;
+    const inset = view.labels[id] ? 26 : 0;
     return `<g data-id="${id}" class="node" data-flow="${target}">
       ${rect(x,y,w,h,shade,stroke,13,'class="face"')}
-      ${inset ? tag(x+20,y+26,data.labels[id],color) : ""}
+      ${inset ? tag(x+20,y+26,view.labels[id],color) : ""}
       ${icon(symbol,x+19,y+19+inset,color)}
       ${label(x+53,y+38+inset,title,21,color,630)}
       ${label(x+20,y+65+inset,caption,15)}
@@ -242,37 +276,69 @@
     </g>`;
   }
   function desktop() {
-    return `<g class="node" data-id="desk" data-flow="control">
-      ${rect(914,339,314,277,"#fff9f2","#d8996c",14,'class="face" stroke-dasharray="6 3"')}
-      ${tag(933,365,"1 LINUX POD / MEETING","#8d4118")}
-      ${icon("terminal",933,385,colors.rust[0])}
-      ${label(966,404,"desktopd",22,colors.rust[0],650)}
-      ${label(934,429,"Rust · private gRPC server",15)}
-      <path d="M944 442v76m0-57h14m-14 57h14" stroke="#ad663f" stroke-width="1.6" fill="none"/>
-      ${label(964,468,"DeskDive",17,"#243942",650)}
-      ${label(964,489,"Local MCP or voice session",14)}
-      ${label(964,525,"Xvfb + Openbox",17,"#243942",650)}
-      ${rect(930,544,282,54,"#e6f5ed","#b2d8ca",8)}
-      ${icon("monitor",945,560,colors.green[0],21)}
-      ${label(976,577,"Desktop stream",16,colors.green[0],600)}
+    const p = data.pod;
+    const green = colors.green[0], rust = colors.rust[0];
+    const agent = proposed
+      ? `<g class="node" data-id="observer" data-flow="control">
+         ${rect(930,463,282,64,"#fff2e9","#d8805d",8,'class="face" stroke-dasharray="5 4"')}
+         ${icon("terminal",942,473,rust,19)}
+         ${label(971,489,p.agent,17,rust,630)}
+         ${label(942,512,p.local,14)}</g>`
+      : `${rect(930,471,282,45,"#f1f5f4","#d4e0dc",8)}
+         ${icon("terminal",942,484,"#526461",19)}
+         ${label(971,499,p.baseline,15,"#364f57",540)}`;
+    return `<g class="node" data-id="desk" data-flow="desktop">
+      ${rect(914,332,314,284,"#f7fbf9","#81aa9f",14,'class="face"')}
+      ${tag(933,357,p.label,green)}
+      ${icon("monitor",933,369,green)}
+      ${label(966,388,p.title,21,green,650)}
+      ${label(934,409,p.subtitle,15)}
+      ${label(934,433,p.encoder,17,"#243942",620)}
+      ${label(934,453,p.caption,14)}
+      ${agent}
+      ${rect(930,538,282,61,"#e5f5ed","#b2d8ca",8)}
+      ${icon("key",944,557,green,21)}
+      ${label(976,575,p.gateway,17,green,620)}
     </g>`;
   }
   const heads = Object.entries(colors).map(([name,[ink]]) =>
     `<marker id="tip-${name}" viewBox="0 0 10 10" markerWidth="5.5" markerHeight="5.5"
       refX="9" refY="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="${ink}"/></marker>`);
-  $("#map").insertAdjacentHTML("beforeend",
-    `<defs>${heads.join("")}</defs>${data.edges.map(edge).join("")}${data.nodes.map(card).join("")}${participants()}${desktop()}`);
-  const entries = Object.entries(data.flows);
-  $(".steps").innerHTML = entries.map(([id,f]) =>
-    `<button data-flow="${id}" type="button">${f.name}</button>`).join("");
-  $(".mobile").innerHTML = data.mobile.map(([id,tone,title,detail]) =>
-    `<section data-id="${id}" style="--accent:${colors[tone][0]};--shade:${colors[tone][1]}"><strong>${title}</strong><p>${detail}</p></section>`).join("");
+  let view, proposed, flows, activeFlow;
   $("#extra").innerHTML = data.sections.map(([title,body]) =>
     `<details><summary>${title}</summary>${body}</details>`).join("");
+  function draw(mode) {
+    view = data[mode];
+    proposed = mode === "proposed";
+    document.body.dataset.mode = mode;
+    for (const button of document.querySelectorAll("[data-view]"))
+      button.setAttribute("aria-pressed",button.dataset.view === mode);
+    $("h1").textContent = view.title;
+    $(".intro").textContent = view.intro;
+    $(".proof").innerHTML = view.proof;
+    $("footer span").textContent = view.footer;
+    const nodes = data.nodes.concat(view.nodes);
+    const edges = data.edges.concat(view.edges);
+    $("#map").innerHTML = `<title id="map-title">${view.title}</title>
+      <desc id="map-caption">${view.description}</desc>
+      <defs>${heads.join("")}</defs>${edges.map(edge).join("")}${nodes.map(card).join("")}${participants()}${desktop()}`;
+    for (const id of view.additions?.split(" ") || [])
+      $(`#map [data-id="${id}"]`).classList.add("planned");
+    const order = ["overview","join","speech","desktop",...(proposed ? ["share","control"] : []),"workspace","cleanup"];
+    flows = {...data.common, ...view.flows};
+    $(".steps").innerHTML = order.map(id =>
+      `<button data-flow="${id}" type="button">${flows[id].name}</button>`).join("");
+    const mobile = [...data.mobile];
+    mobile.splice(2,0,...view.mobile);
+    $(".mobile").innerHTML = mobile.map(([id,tone,title,detail]) =>
+      `<section data-id="${id}" style="--accent:${colors[tone][0]};--shade:${colors[tone][1]}"><strong>${title}</strong><p>${detail}</p></section>`).join("");
+    scale(0);
+  }
   function setFocus(id) {
-    const mode = data.flows[id];
+    activeFlow = Object.hasOwn(flows,id) ? id : "overview";
+    const mode = flows[activeFlow];
     document.documentElement.style.setProperty("--focus",colors[mode.color][0]);
-    document.querySelectorAll(".steps button").forEach(b => b.setAttribute("aria-pressed", b.dataset.flow === id));
+    document.querySelectorAll(".steps button").forEach(b => b.setAttribute("aria-pressed", b.dataset.flow === activeFlow));
     document.querySelectorAll("[data-id]").forEach(n => {
       const active = n.classList.contains("edge") ? mode.edges : mode.nodes;
       n.classList.toggle("quiet", !!active && !active.split(" ").includes(n.dataset.id));
@@ -283,26 +349,39 @@
     $(".facts").innerHTML = mode.facts.map(([title,copy]) =>
       `<section><h3>${title}</h3><p>${copy}</p></section>`).join("");
   }
-  function loadFlow() {
-    const id = location.hash.slice(1);
-    setFocus(Object.hasOwn(data.flows,id) ? id : "overview");
+  function show(mode, flow) {
+    if (data[mode] !== view) draw(mode);
+    setFocus(flow);
   }
-  document.querySelectorAll("[data-flow]").forEach(n =>
-    n.addEventListener("click", () => { location.hash = n.dataset.flow; }));
-  window.addEventListener("hashchange", loadFlow);
-  loadFlow();
+  function fromURL() {
+    const [mode, flow] = location.hash.slice(1).split("/");
+    // Older diagram links addressed a single proposed flow.
+    if (["overview","join","speech","control","share","recover"].includes(mode))
+      return show("proposed", mode === "recover" ? "cleanup" : mode);
+    show(mode === "proposed" ? "proposed" : "current", flow);
+  }
+  $("main").addEventListener("click", event => {
+    const target = event.target.closest("[data-view],[data-flow]");
+    if (!target) return;
+    const mode = target.dataset.view || document.body.dataset.mode;
+    show(mode, target.dataset.flow || activeFlow);
+    // The local inbox can embed this page in a sandbox without history access.
+    try { history.replaceState(null,"","#" + mode + (activeFlow === "overview" ? "" : "/" + activeFlow)); }
+    catch {}
+  });
+  window.addEventListener("hashchange", fromURL);
 
   function scale(delta) {
-    const count = Number($("#calls").value) + delta;
+    const count = Math.max(1, Math.min(8, Number($("#calls").value) + delta));
     $("#calls").value = count;
-    $("#sessions").value = count * 2;
+    $("#sessions").value = count * (proposed ? 2 : 1);
     $("#pods").value = count;
     $("#minus").disabled = count <= 1;
     $("#plus").disabled = count >= 8;
   }
   $("#minus").onclick = () => scale(-1);
   $("#plus").onclick = () => scale(1);
-  scale(0);
+  fromURL();
 </script>
 </body>
 </html>

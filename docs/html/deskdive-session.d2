@@ -1,67 +1,78 @@
 layout: sequence
 
-app: Folio API
-listen: botd listen
+admin: Admin
+app: Folio server
+call: Listener
 meet: Google Meet
-present: botd present
-desk: desktopd
-dd: DeskDive
+present: Presenter
+pod: Sway pod
+agent: desktopd
 
-create: 1  •  One transaction creates the workspace and two independent role requests {
+create: 1  •  Current · Start the call and desktop in parallel {
   shape: edge-group
-  app -> app: Save meeting, documents and desired roles
-  app -> desk: Start one private desktop pod
-  app -> listen: Lease listener slot + account A
-  app -> present: Lease presenter slot + account B
-  listen -> meet: Join with isolated Chrome A
-  present -> meet: Join with isolated Chrome B
+  admin -> app: Title + Meet link
+  app -> app: Save meeting and documents
+  app -> pod: Start one private desktop
+  app -> call: Start headless Chrome
+  call -> meet: Join with bot account
+  meet -> call: Remote audio mix
+  call -> call: WAV to Whisper
+  call -> app: Append transcript segments
 }
 
-audio: 2  •  Each role starts as soon as Meet admits it {
+pixels: 2  •  Current · View and control the desktop {
   shape: edge-group
-  meet -> listen: Incoming WebRTC audio
-  listen -> listen: Send five-second WAV batches to Whisper
-  listen -> app: Append final text with a stable event ID
-  app -> present: Assigned pod address, identity and grant
-  present -> desk: Connect with mTLS and a scoped grant
-  desk -> desk: Check tenant, meeting, generation and pod UID
-  desk -> present: Ready + driver mode
+  pod -> pod: Wait for a keyframe
+  admin -> app: Open authenticated viewer
+  app -> pod: Bearer key on WS /stream port 8080
+  pod -> app: H.264 units
+  app -> admin: WSS to WebCodecs
+  admin -> app: Pointer and keys
+  app -> pod: Input to TailRemote
 }
 
-voice: 3a  •  Voice mode uses the presenter's own audio {
+share: 3  •  Proposed · Separate listener and presenter deployments {
   shape: edge-group
-  meet -> present: Remote audio mix
-  present -> desk: FeedMicrophone stream
-  desk -> dd: Virtual mic via PulseAudio
+  style.fill: "#eaf7f1"
+  app -> call: Lease for botd listen
+  app -> present: Lease for botd present
+  call -> meet: Join as listener
+  present -> meet: Join as second bot
+  present -> app: Request read-only viewer
+  app -> pod: Reserve second stream with input disabled
+  pod -> app: TailRemote video
+  app -> present: Read-only tab
+  present -> meet: Try native tab share
+  meet -> present: Sharing or blocked
 }
 
-tools: 3b  •  Alternative MCP mode uses explicit tool calls {
+tools: 4  •  Proposed · Request one Sway snapshot {
   shape: edge-group
-  present -> desk: Observe with a request ID
-  desk -> dd: desktop_observe over local stdio
-  dd -> desk: Image
-  desk -> present: Snapshot + observation ID
-  present -> desk: Click on that observation
-  desk -> dd: desktop_act
-  dd -> desk: Result or review required
-  desk -> present: Report outcome and pause on review
+  style.fill: "#fff2e9"
+  present -> app: Scoped observation request
+  app -> app: Validate lease and pod UID
+  app -> pod: Authenticated POST /observe on port 8080
+  pod -> agent: gRPC over Unix socket
+  agent -> agent: DeskDive MCP observe
+  agent -> pod: Still or error
+  pod -> app: Observation response
+  app -> present: Snapshot or unavailable
 }
 
-pixels: 4  •  Presentation is a separate media path to validate {
+docs: 5  •  Proposed · Edit documents in Folio {
   shape: edge-group
-  app -> desk: Open a private view-only WebSocket
-  desk -> app: Return screen updates
-  app -> present: Render in a dedicated viewer tab
-  present -> meet: Request Present a tab
-  meet -> present: Confirm the share or report it blocked
+  style.fill: "#eaf7f1"
+  present -> app: Submit scoped edit + revision
+  app -> app: Validate and save in Postgres
+  app -> present: New revision or conflict
 }
 
-end: 5  •  End closes each role independently {
+end: 6  •  Proposed · Close or 90 seconds with no humans {
   shape: edge-group
-  app -> present: Stop sharing and leave
-  app -> listen: Leave and flush remaining speech
-  listen -> app: Final transcript events
-  desk -> app: Finish board synchronization
-  app -> desk: Revoke access and delete pod by UID
-  app -> app: Retain transcript, notes and canvas
+  style.fill: "#eaf7f1"
+  app -> present: Revoke access and stop sharing
+  app -> call: Drain remaining speech
+  call -> app: Final transcript
+  app -> pod: Close viewers and delete by UID
+  app -> admin: Retain transcript, notes and canvas
 }
