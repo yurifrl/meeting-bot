@@ -73,7 +73,8 @@ let activation;
 async function startDisplay() {
   if (external) {
     const runtime = process.env.XDG_RUNTIME_DIR;
-    await writeFile(runtime + "/activate", "", { mode: 0o600, flag: "wx" });
+    // A previous attempt may have timed out while Sway was still starting.
+    await writeFile(runtime + "/activate", "", { mode: 0o600, flag: "a" });
     const deadline = Date.now() + 30000;
     for (;;) {
       const sockets = await readdir(runtime);
@@ -129,6 +130,7 @@ function activate() {
       (error) => {
         console.error("Display startup failed", error.code || error.message);
         display = "error";
+        activation = undefined;
       },
     );
   }

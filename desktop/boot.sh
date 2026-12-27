@@ -10,6 +10,8 @@ chmod 00700 "$XDG_RUNTIME_DIR"
 if [ "${1:-}" = "--desktop-only" ]; then
   while [ ! -f "$XDG_RUNTIME_DIR/activate" ]; do sleep 0.2; done
 fi
+# The application launcher opens its cache directory on the first search.
+mkdir -p -m 700 "$HOME/.cache"
 cat > "$HOME/Meeting notes.txt" <<'EOF'
 Folio   /   Meeting notes
 

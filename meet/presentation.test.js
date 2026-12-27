@@ -80,6 +80,23 @@ test("losing the track releases the viewer without automatically sharing again",
   expect((await controller.run("share_screen")).state).toBe("sharing");
 });
 
+test("a track ended in Meet invalidates pending share decisions and duplicates", async () => {
+  for (const mode of ["refresh", "duplicate", "during refresh"]) {
+    const { controller, driver, calls } = meeting();
+    await controller.run("share_screen");
+    const issued = controller.generation;
+    driver.live = false;
+    if (mode !== "duplicate") {
+      const checking = controller.refresh();
+      if (mode === "refresh") await checking;
+    }
+    expect((await controller.run("share_screen", issued)).state).toBe("idle");
+    expect((await controller.run("share_screen", issued)).state).toBe("idle");
+    expect(calls).toEqual(["start", "stop"]);
+    expect((await controller.run("share_screen")).state).toBe("sharing");
+  }
+});
+
 test("a failed stop remains eligible for cleanup when the meeting ends", async () => {
   const { controller, driver, calls } = meeting();
   await controller.run("share_screen");

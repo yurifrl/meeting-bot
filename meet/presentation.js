@@ -29,12 +29,14 @@ export function presentationController(driver) {
 
   async function check(signal) {
     if (signal?.aborted) return status;
+    const before = generation;
     try {
       if (owned) {
         if ((await driver.active()) === true && !closed && !signal?.aborted)
           return report("sharing");
-        // Meet may have ended the presentation outside Folio.
-        if ((await stop()).error) return status;
+        // A loss of the track in Meet invalidates earlier requests too.
+        if (generation === before) generation++;
+        return stop();
       }
       if (!signal || signal.aborted) return status;
       report("starting");
@@ -45,6 +47,7 @@ export function presentationController(driver) {
         return report("sharing");
     } catch {
       // Even a failed start can have opened a capture tab.
+      if (generation === before) generation++;
     }
     if ((await stop()).error || closed || signal?.aborted) return status;
     return report("error", "Could not verify screen sharing.");
@@ -74,7 +77,8 @@ export function presentationController(driver) {
         const start = new AbortController();
         opening = start;
         return enqueue(async () => {
-          const result = await check(start.signal);
+          const result =
+            issued === generation ? await check(start.signal) : status;
           if (opening === start) opening = undefined;
           return result;
         });

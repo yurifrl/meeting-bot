@@ -153,7 +153,23 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
 
 @unittest.skipUnless(SWAY, "requires a disposable Sway desktop")
 class SwayTest(unittest.IsolatedAsyncioTestCase):
+    async def wait_for_app(self, app_id):
+        def apps(node):
+            if node.get("app_id"):
+                yield node["app_id"].lower()
+            for child in node.get("nodes", []) + node.get("floating_nodes", []):
+                yield from apps(child)
+
+        for _ in range(35):
+            tree = await agent.run("swaymsg", "-r", "-t", "get_tree")
+            running = list(apps(json.loads(tree)))
+            if app_id in running:
+                return
+            await asyncio.sleep(0.2)
+        self.fail(f"Expected {app_id} to open, found {running}")
+
     async def test_real_display(self):
+        await self.wait_for_app("mousepad")
         desktop = agent.Desktop()
         model = Model('press ctrl+end\npress return\ntype "Freefall checked"\npress ctrl+s\n',
                       'done "Edited"\n')
@@ -164,9 +180,7 @@ class SwayTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(desktop.ring.newest().jpeg.startswith(b"\xff\xd8"))
         model = Model('press win\ntype "Calculator"\npress return\n', 'done "Opened"\n')
         self.assertEqual(await agent.perform("Open the calculator", model, agent.Desktop()), "done")
-        await asyncio.sleep(0.8)
-        tree = await agent.run("swaymsg", "-r", "-t", "get_tree")
-        self.assertIn(b"galculator", tree.lower())
+        await self.wait_for_app("galculator")
 
 
 if __name__ == "__main__":
