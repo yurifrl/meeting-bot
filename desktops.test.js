@@ -563,3 +563,30 @@ test("off then on invalidates delayed and in-flight tool calls", async () => {
   client.data.entry.setFreefall(false);
   expect(cancel.aborted).toBe(true);
 });
+
+test("one rejected pod never invalidates another meeting's ready desktop", async () => {
+  const pods = [];
+  const pool = desktopPool(
+    {
+      list: async () => pods,
+      create: async (pod) => {
+        if (pods.length) throw Error("quota");
+        pod.status = {
+          podIP: "10.244.0.12",
+          conditions: [{ type: "Ready", status: "True" }],
+        };
+        pods.push(pod);
+      },
+    },
+    "image",
+    () => ({ active: true }),
+    Date.now,
+    async () => ({ display: "ready" }),
+  );
+  await pool.start(id, true);
+  await pool.start("other", true);
+  expect(pool.state(id)).toBe("ready");
+  expect(pool.state("other")).toBe("error");
+  await pool.reconcile();
+  expect(pool.state(id)).toBe("ready");
+});

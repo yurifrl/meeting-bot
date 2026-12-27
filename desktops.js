@@ -281,7 +281,13 @@ export function desktopPool(
           name: "FOLIO_FREEFALL_OFF",
           value: "1",
         });
-      await pods.create(pod);
+      try {
+        await pods.create(pod);
+      } catch {
+        // A per-pod rejection (quota, admission) must leave other rooms live.
+        entry.state = "error";
+        console.error("Desktop pod creation failed");
+      }
     }
     await Promise.all(checks);
   }

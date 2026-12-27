@@ -77,21 +77,43 @@ test("the Listener never interprets participant language or runs desktop instruc
   expect(tool).not.toHaveBeenCalled();
   send.mockResolvedValueOnce({ tool: "stop_sharing" });
   await bridge.forward("speech", "arbitrary");
-  expect(tool.mock.calls).toEqual([["stop_sharing", undefined]]);
+  expect(tool.mock.calls).toEqual([["stop_sharing", undefined, undefined]]);
 });
 
-test("a newer stop wins over an older pending share decision", async () => {
-  const first = Promise.withResolvers();
-  const send = mock(async () => ({
-    tool: "stop_sharing",
-  })).mockImplementationOnce(() => first.promise);
-  const tool = mock(async () => true);
-  const bridge = desktopBridge(() => true, send, tool);
-  const pending = bridge.forward("speech", "one");
-  await bridge.forward("chat", "two");
-  first.resolve({ tool: "share_screen" });
-  await pending;
-  expect(tool.mock.calls).toEqual([["stop_sharing", undefined]]);
+test("admin or agent stop invalidates every earlier unresolved presentation request", async () => {
+  for (const admin of [true, false]) {
+    const { s, pool, events } = coldMeeting();
+    s.admitted = true;
+    const late = Promise.withResolvers();
+    pool.forward
+      .mockImplementationOnce(() => late.promise)
+      .mockResolvedValueOnce({ tool: "stop_sharing" });
+    const pending = s.forward("chat", "first");
+    if (admin) await runTool(s, "stop_sharing");
+    else await s.forward("speech", "second");
+    late.resolve({ tool: "share_screen" });
+    await pending;
+    expect(s.presentation.status.state).toBe("idle");
+    expect(events).toEqual([]);
+  }
+});
+test("independent desktop decisions cannot suppress leave or stop", async () => {
+  for (const name of ["leave", "stop_sharing"]) {
+    const first = Promise.withResolvers();
+    const send = mock(async () => ({
+      tool: "start_desktop",
+    })).mockImplementationOnce(() => first.promise);
+    const tool = mock(async () => true);
+    const bridge = desktopBridge(() => true, send, tool);
+    const pending = bridge.forward("speech", "one");
+    await bridge.forward("chat", "two");
+    first.resolve({ tool: name });
+    await pending;
+    expect(tool.mock.calls.map((call) => call[0])).toEqual([
+      "start_desktop",
+      name,
+    ]);
+  }
 });
 
 test("disconnecting or disabling during a desktop decision prevents late tools", async () => {

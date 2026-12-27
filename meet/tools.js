@@ -14,7 +14,7 @@ export function leaveMeeting(s, reason) {
   void s.presentation?.close();
 }
 
-export async function runTool(s, name, cancel) {
+export async function runTool(s, name, cancel, issued) {
   if (!admitted(s) || cancel?.aborted) return false;
   if (name === "leave") {
     leaveMeeting(s, "Left Meet on request");
@@ -27,7 +27,7 @@ export async function runTool(s, name, cancel) {
   if (name === "share_screen")
     cancel?.addEventListener("abort", stop, { once: true });
   try {
-    const status = await s.presentation.run(name);
+    const status = await s.presentation.run(name, issued);
     return (
       !status.error &&
       status.state === (name === "share_screen" ? "sharing" : "idle")
@@ -75,9 +75,10 @@ export function installTools(s, code, browser, desktops) {
   s.freefall = desktopBridge(
     () => desktops.freefallEnabled(id),
     (source, text, signal) => desktops.forward(id, source, text, signal),
-    (tool, cancel) => runTool(s, tool, cancel),
+    (tool, cancel, issued) => runTool(s, tool, cancel, issued),
   );
   s.forward = (source, text) => {
-    if (admitted(s)) return s.freefall.forward(source, text);
+    if (admitted(s))
+      return s.freefall.forward(source, text, s.presentation.generation);
   };
 }

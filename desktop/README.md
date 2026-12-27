@@ -19,13 +19,11 @@ The browser sends only what you paste. The gateway uses `wl-copy` in the pod, th
 
 ## Freefall on the meeting desktop
 
-New desktops enable [Freefall 0.3.2 instant commands](https://github.com/walidboulanouar/freefall/blob/v0.3.2/src/freefall/instant.py) after an offline startup check. [The adapter](actions.py) translates recognized phrases into TailRemote input for the focused application. It runs locally on amd64 and arm64 with no model, external API key, capture portal or extra listening port. The image includes Freefall's license in `/usr/share/doc/freefall`.
+Each private pod runs two containers from the same image. Only its gateway receives the model key. The gateway accepts authenticated events and starts the headless display on demand. The display container owns Sway and its applications. The containers share the Wayland and Sway sockets. The Listener keeps the Google account separate.
 
-- Try `type "Meeting notes"`, `press enter`, `press control+s`, `undo`, `scroll down`, `page up`, `zoom in` or `double click`. Clicks use the current pointer. Use quotes for literal text with punctuation. Commands are limited to 120 characters in the admin page.
-- Choose **Review in Freefall** on a short Google Meet transcript line. The editor strips “Freefall” or “Free fall” at the start when present. Correct any speech recognition errors before pressing **Run**. The Listener uses Folio's existing transcription. Addressed Folio requests use the separate [Listener tools](../meet/README.md). The desktop receives no raw meeting audio.
-- The switch is shared by both viewers of a desktop. Switching off cancels pending Freefall input and leaves manual controls available. The server remembers the off switch across desktop replacements for the same meeting. An unavailable engine leaves manual controls available, too. The admin shortcut field accepts instant commands. Use addressed requests in Meet for computer use.
-- In Meet, try `@Folio open a browser` or `@Folio write a poem and save it`. The authenticated `/freefall` endpoint accepts a single task and the current switch revision. [Freefall’s desktop adapter](agent.py) captures this pod’s screen with grim, sends it to the configured model, applies bounded input through Sway, wtype and TailRemote, and checks the result. This takes no viewer slot. See [model configuration and privacy](../meet/README.md#computer-use).
-- The Kubernetes pod runs the same image twice. Sway and its apps have no model or gateway credentials. The gateway connects over shared Wayland and Sway sockets. Only the gateway receives the dedicated Freefall Secret. The isolated image smoke test starts both processes in a single container with a scripted provider.
+[Freefall](https://github.com/walidboulanouar/freefall/tree/v0.3.2) handles requests inside this pod. [Intake](intake.py) checks whether the utterance is addressed to Folio. A model selects a meeting tool or passes the original request to the [vision agent](agent.py). The agent uses screenshots and general keyboard and pointer actions. A claimed success needs an action, visual change and final screen check. The admin form uses the same vision agent.
+
+Use **Super+Space** to find apps, **Alt+Tab** to switch and **Super+F** for full screen. Manual input interrupts automation. See [model setup and privacy](../meet/README.md#computer-use).
 
 ## Build and verify
 

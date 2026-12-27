@@ -32,6 +32,7 @@ function authorized(req) {
 
 function start() {
   return Bun.spawn(["tailremote", "--folio-stream"], {
+    env: { ...process.env },
     stdin: "pipe",
     stdout: "pipe",
     stderr: "inherit",
@@ -75,16 +76,14 @@ async function startDisplay() {
     await writeFile(runtime + "/activate", "", { mode: 0o600, flag: "wx" });
     const deadline = Date.now() + 30000;
     for (;;) {
-      const sockets = (await readdir(runtime, { withFileTypes: true })).filter(
-        (entry) => entry.isSocket(),
+      const sockets = await readdir(runtime);
+      const ipc = sockets.find((name) =>
+        /^sway-ipc\.\d+\.\d+\.sock$/.test(name),
       );
-      const ipc = sockets.find((entry) =>
-        /^sway-ipc\..+\.sock$/.test(entry.name),
-      );
-      const wayland = sockets.find((entry) => /^wayland-\d+$/.test(entry.name));
+      const wayland = sockets.find((name) => /^wayland-\d+$/.test(name));
       if (ipc && wayland) {
-        process.env.SWAYSOCK = runtime + "/" + ipc.name;
-        process.env.WAYLAND_DISPLAY = wayland.name;
+        process.env.SWAYSOCK = runtime + "/" + ipc;
+        process.env.WAYLAND_DISPLAY = wayland;
         break;
       }
       if (Date.now() >= deadline) throw Error("Display startup timed out");
@@ -93,18 +92,31 @@ async function startDisplay() {
   }
   // Pod readiness only means the gateway is listening. A viewer needs a real
   // keyframe from this compositor before it can open the stream.
-  const probe = start();
-  const timeout = setTimeout(() => probe.kill(), 15000);
-  try {
-    for await (const packet of frames(probe)) {
-      if (packet[0] === 1) break;
+  // Sway can publish the sockets before its output accepts capture clients.
+  const deadline = Date.now() + 15000;
+  while (Date.now() < deadline) {
+    const probe = start();
+    const timeout = setTimeout(
+      () => probe.kill(),
+      Math.min(5000, deadline - Date.now()),
+    );
+    try {
+      for await (const packet of frames(probe)) {
+        if (packet[0] === 1) {
+          console.log("TailRemote capture ready");
+          return;
+        }
+      }
+    } catch {
+      console.warn("Waiting for TailRemote's first frame");
+    } finally {
+      clearTimeout(timeout);
+      stop(probe);
+      await probe.exited;
     }
-  } finally {
-    clearTimeout(timeout);
-    stop(probe);
-    await probe.exited;
+    await Bun.sleep(350);
   }
-  console.log("TailRemote capture ready");
+  throw Error("Capture timeout");
 }
 
 function activate() {
@@ -114,7 +126,8 @@ function activate() {
       () => {
         display = "ready";
       },
-      () => {
+      (error) => {
+        console.error("Display startup failed", error.code || error.message);
         display = "error";
       },
     );
@@ -143,6 +156,7 @@ async function paste(ws, payload) {
     if (typeof text !== "string" || !text || text.includes("\0"))
       return ws.sendText("paste error");
     const copy = Bun.spawn(["wl-copy", "--type", "text/plain;charset=utf-8"], {
+      env: { ...process.env },
       stdin: Buffer.from(text),
       stdout: "ignore",
       stderr: "ignore",
@@ -221,7 +235,8 @@ async function invoke(script, input, env, signal, timeout) {
 
 // Classify fresh events independently of any in-flight desktop task. A leave
 // or stop request must be able to reach the Listener while the task runs.
-let classifying = 0;
+let intake = Promise.resolve();
+let queued = 0;
 async function deliver(req) {
   if (
     req.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !==
@@ -245,17 +260,24 @@ async function deliver(req) {
   const occupied = busy;
   const inputAtStart = manualInput;
   try {
-    if (classifying >= 2) return Response.json({ status: "busy", actions: 0 });
-    classifying++;
-    const result = await invoke(
-      "intake.py",
-      { source: data.source, text: data.text },
-      configured
-        ? { FREEFALL_PROVIDER: provider, FREEFALL_API_KEY: modelKey }
-        : {},
-      signal,
-      15000,
-    ).finally(() => classifying--);
+    if (queued >= 32) return Response.json({ status: "busy", actions: 0 });
+    queued++;
+    const decision = intake.then(() =>
+      invoke(
+        "intake.py",
+        { source: data.source, text: data.text },
+        configured
+          ? { FREEFALL_PROVIDER: provider, FREEFALL_API_KEY: modelKey }
+          : {},
+        signal,
+        15000,
+      ),
+    );
+    intake = decision.then(
+      () => queued--,
+      () => queued--,
+    );
+    const result = await decision;
     if (stale()) return new Response(null, { status: 409 });
     const size = Object.keys(result).length;
     if (!size) return Response.json({});

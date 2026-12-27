@@ -4,6 +4,7 @@ export function presentationController(driver) {
     owned = false,
     closed = false;
   let pending = Promise.resolve();
+  let generation = 0;
   function report(state, error = null) {
     return (status = Object.freeze({ state, error }));
   }
@@ -62,8 +63,13 @@ export function presentationController(driver) {
     get status() {
       return status;
     },
-    run(name) {
+    get generation() {
+      return generation;
+    },
+    run(name, issued = generation) {
       if (name === "share_screen") {
+        // A stop from any viewer invalidates requests still being interpreted.
+        if (issued !== generation) return Promise.resolve(status);
         if (closed || opening) return pending;
         const start = new AbortController();
         opening = start;
@@ -74,6 +80,7 @@ export function presentationController(driver) {
         });
       }
       if (name === "stop_sharing") {
+        generation++;
         cancelStart();
         return enqueue(stop);
       }

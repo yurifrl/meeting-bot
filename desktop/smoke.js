@@ -46,11 +46,12 @@ if (process.argv[2] === "--lazy") {
     200,
     "speech",
   );
-  const addressed = await deliver(
-    initial.revision,
-    "@Folio arrange these windows by height",
-    200,
+  const burst = await Promise.all(
+    ["one", "two", "@Folio arrange these windows by height"].map((text) =>
+      deliver(initial.revision, text, 200),
+    ),
   );
+  const addressed = burst[2];
   if (
     Object.keys(ordinary).length ||
     addressed.status !== "unconfigured" ||

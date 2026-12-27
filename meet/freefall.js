@@ -4,7 +4,6 @@ export function desktopBridge(enabled, send, callTool) {
   const { signal } = session;
   let status = { state: "ready" };
   let sequence = 0;
-  let latestTool = 0;
   let latestStatus = 0;
   let pending = 0;
   function report(seq, state, message) {
@@ -18,7 +17,7 @@ export function desktopBridge(enabled, send, callTool) {
         ? status
         : { state: "off", message: "Freefall is switched off" };
     },
-    async forward(source, text) {
+    async forward(source, text, issued) {
       if (signal.aborted || !enabled()) return;
       const seq = ++sequence;
       if (pending >= 32)
@@ -28,9 +27,8 @@ export function desktopBridge(enabled, send, callTool) {
       try {
         const reply = await send(source, text, signal);
         if (signal.aborted || !enabled() || reply.cancel?.aborted) return;
-        if (reply.tool && !reply.status && !reply.task && seq > latestTool) {
-          latestTool = seq;
-          if (!(await callTool(reply.tool, reply.cancel)) && seq === latestTool)
+        if (reply.tool && !reply.status && !reply.task) {
+          if (!(await callTool(reply.tool, reply.cancel, issued)))
             report(seq, "error", "Could not confirm the meeting action.");
         } else if (reply.status === "unconfigured") {
           report(

@@ -4,36 +4,25 @@
 
 Open [Folio administration](https://folio.syscd.space/) on the personal tailnet and sign in with the Folio admin password. Create a meeting with just a title to open a Linux desktop. Add a Google Meet link to also request transcription. The bot signs in automatically using its configured account. The Listener runs headlessly and can present this meeting’s desktop on request.
 
-Joining Meet starts transcription and chat without a desktop. The first request to share the screen, use Freefall or start the desktop creates one temporary pod for that meeting. The first request may take longer while Kubernetes starts the pod. Opening admin alone leaves the desktop stopped. The existing gateway handles tailnet access. Desktops have no public Service, Tailscale sidecar, Kubernetes token or Google credentials.
+The Listener forwards fresh chat and saved speech to a private desktop pod for that meeting. Freefall runs inside the pod. The graphical session starts on demand. Desktops have no public Service, Tailscale sidecar, Kubernetes token or Google login.
 
 The [TailRemote desktop](desktop/README.md) opens in the admin page. Its headless Sway display streams H.264 through Folio’s authenticated WebSocket. Use a browser with H.264 WebCodecs support. Click the desktop to type, or tap **Keyboard** on a touchscreen. Use **Paste** or Ctrl/⌘+V for plain text. People watching the share can see any text you paste.
 
 ### Use Folio inside Google Meet
 
-Once the Listener is admitted, anyone in the meeting can send these messages in Meet chat. The admin page can stay closed.
+Once the Listener is admitted, say “Hey Folio” followed by a request, or send `@Folio` followed by a request in Meet chat. Use your own words. Ask it to sort a list in the open document, present its screen, stop presenting or leave the meeting. The admin page can stay closed.
 
-| Message | Result |
-| --- | --- |
-| `@Folio start desktop` | Start the desktop without presenting. Repeated requests use the same desktop. |
-| `@Folio share screen` | Start the desktop if needed and present it in Meet. This uses one of its two viewer slots. |
-| `@Folio open a browser` | Freefall opens NetSurf inside this meeting’s desktop. Try `@Folio open https://example.com/ in the browser` to visit a public page. |
-| `@Folio write me a poem` | Freefall opens Mousepad and types into a new document. Share the desktop to see it in Meet. |
-| `@Folio stop sharing` | Cancel a pending share or stop an active presentation. Keep the desktop and transcription running. |
-| `@Folio leave` | Leave the call and finish saving the transcript. Rejoin explicitly with **Reconnect** or submit a fresh Meet link. |
-
-You can also say “Folio, write me a poem.” The name and request must appear together in a saved Whisper segment or Meet caption. The Listener forwards addressed requests to Freefall inside the meeting desktop. Opening the browser works locally without a model key. Navigation and writing send the desktop screen and request to the configured vision provider. Inform participants before enabling it. See [Meet setup and privacy](meet/README.md).
-
-**Freefall** starts on for each new meeting. OpenSky and DeskDive stay off. Enter a local command such as `type "Hello"`, `scroll down` or `press control+s` and choose **Run**. In Meet, say “scroll down” and select **Review in Freefall** beside the transcript line. The name “Freefall” is optional. Check the command before pressing **Run**. The switch below the desktop affects all viewers of that desktop and survives page reloads.
+**Meet requests need a model key.** Without one, you can still transcribe speech, control the desktop manually and use the admin meeting buttons. OpenSky and DeskDive stay off. The Freefall switch is shared by viewers. The admin task field uses the same desktop agent. Read [setup, limitations and privacy](meet/README.md) before enabling model use.
 
 Ending the meeting deletes its pod. When Google Meet reports the bot is alone, Folio deletes the desktop after 90 seconds and leaves Meet after five minutes alone by default. Set Helm `meetAloneMinutes` to adjust the Listener timeout. For a desktop-only meeting the timer starts when the last visible admin page stops reporting presence. Use **Start desktop** to get a fresh desktop. Desktop files disappear when the pod stops, including on a Folio server restart. Notes and transcripts live in PostgreSQL on a separate persistent volume.
 
 ### Deployment and verification
 
-The [Folio Application](https://github.com/yurifrl/home-systems/blob/main/k8s/applications/folio.yaml) combines this repository's Helm chart with the personal cluster's gateway and External Secrets configuration. The server reads `ADMIN_PASSWORD`, `GOOGLE_ACCOUNT_1_EMAIL` and `GOOGLE_ACCOUNT_1_PASSWORD` from its Secret. The model uses the optional `OPENROUTER_API_KEY` field in the same Secret. The database uses `DB_PASSWORD` from the same vault item. No account values belong in Git or image builds.
+The [Folio Application](https://github.com/yurifrl/home-systems/blob/main/k8s/applications/folio.yaml) combines this repository's Helm chart with the personal cluster's gateway and External Secrets configuration. The server reads `ADMIN_PASSWORD`, `GOOGLE_ACCOUNT_1_EMAIL` and `GOOGLE_ACCOUNT_1_PASSWORD` from its Secret. The gateway reads `OPENROUTER_API_KEY` from the separate `folio-desktops/folio-freefall` Secret. The database uses `DB_PASSWORD` from the same vault item. No account values belong in Git or image builds.
 
 [Publish Folio](.github/workflows/deploy.yml) builds `meeting-bot` and `meeting-desktop` for amd64 and arm64 and pins the pair in [k8s/values.yaml](k8s/values.yaml). Argo CD tracks main. [Verify Folio on Kubernetes](.github/workflows/verify.yml) runs before publication in an isolated cluster. It checks authentication, desktop rendering, remote text entry, phone sizing and idle deletion.
 
-A [simulated call](tests/meet/call.html) plays synthetic speech twice, first through the private speaker and then over a real WebRTC connection using the [local TURN relay](lab/relay). It checks two Whisper rows in PostgreSQL with no captions or desktop. A chat request then starts the desktop and shares a video frame. A separate addressed caption opens the browser via Freefall while admin is closed. The test stops the video track, leaves via chat and verifies pod deletion. The simulated pages and relay run on loopback with dummy credentials. A live call is still needed to check Google admission and changes to Meet’s interface.
+A [simulated call](tests/meet/call.html) checks that speaker and incoming WebRTC audio both produce Whisper rows in PostgreSQL. With credentials absent, a desktop request must report the missing key and perform no action. The test also exercises the admin presentation tools, video track termination and cleanup. Separate tests use scripted model responses to drive the real Freefall loop on a disposable desktop. These checks do not validate a live model, Google admission or the personal cluster rollout.
 
 ## Google Meet on local Kubernetes
 
@@ -76,7 +65,6 @@ For a local Compose installation use `docker compose up --build`. With the defau
 Open [the meeting workspace](http://127.0.0.1:4781). The local server starts with `bun start`. Use **New meeting** and enter a title. Start a local WebRTC call. Audio from your device is off until you start the microphone.
 
 - **Add step via DeskDive** asks DeskDive to click the board button over MCP. The action is specific to the board layout. DeskDive’s local safety controls stay enabled.
-- Type `/block Order API` in chat to add a block, `/note Follow up with design` to record a note, `/notes` to read notes or `/last` for the latest transcript segment. These are deterministic tools. Chat commands are separate from speech.
 - **Share audio** publishes an audio file to both bots in real time. **Transcribe recording** sends a recording directly to local Whisper. Both paths save text. The desktop and transcript can be viewed side by side.
 - **End** closes the call, stops the meeting’s managed desktop and retains notes, canvas and transcript in PostgreSQL. Save files from other desktop applications separately before ending. Only the canvas is synchronized. The page exports JSON.
 
