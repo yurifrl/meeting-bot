@@ -30,6 +30,12 @@ jobs:
         env:
           TEST_CANDIDATE: ${{ inputs.candidate }}
         run: bash tests/kubernetes.sh
+      - name: Save screenshots from the disposable meeting
+        uses: actions/upload-artifact@v4
+        with:
+          name: folio-desktop
+          path: ${{ runner.temp }}/folio-*x*.png
+          retention-days: 3
       - name: Report readiness and application errors
         if: failure()
         run: |

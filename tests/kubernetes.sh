@@ -52,8 +52,55 @@ for attempt in {1..20}; do
   sleep 1
 done
 kubectl -n folio-desktops logs -f "$pod" --pod-running-timeout=75s > "$RUNNER_TEMP/desktop.log" 2>&1 &
+agent-browser wait '#desktop[src]' --timeout 90000
+agent-browser wait --fn '(() => {
+  const page = document.querySelector("#desktop").contentDocument;
+  const canvas = page?.querySelector("canvas[data-live]");
+  if (canvas?.width !== 1280 || canvas.height !== 720) return false;
+  const pixels = canvas.getContext("2d").getImageData(0, 360, 1280, 1).data;
+  return new Uint32Array(pixels.buffer).some((value, _, row) => value !== row[0]);
+})()' --timeout 45000
+echo "TailRemote decoded a live desktop"
+# Exercise the browser input handlers and read back the result from the pod.
+agent-browser eval '(async () => {
+  const canvas = document.querySelector("#desktop").contentDocument.querySelector("canvas");
+  const {left, top, width, height} = canvas.getBoundingClientRect();
+  const pointer = {clientX: left + width/2, clientY: top + height/2, pointerId: 1};
+  canvas.dispatchEvent(new PointerEvent("pointermove", pointer));
+  canvas.focus();
+  async function key(code, down, ctrlKey) {
+    canvas.dispatchEvent(new KeyboardEvent(down ? "keydown" : "keyup", {code, ctrlKey}));
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  async function press(code, ctrl=false) {
+    if (ctrl) await key("ControlLeft", true, true);
+    await key(code, true, ctrl);
+    await key(code, false, ctrl);
+    if (ctrl) await key("ControlLeft", false, false);
+  }
+  await press("End", true);
+  await press("Enter");
+  for (const c of "TAILREMOTE") await press("Key" + c);
+  await press("KeyS", true);
+})()'
+sleep 2
+kubectl -n folio-desktops exec "$pod" -- grep -q 'tailremote' '/home/ubuntu/Meeting notes.txt'
+echo "TailRemote saved text typed through the browser"
+for size in 375x812 1440x1040; do
+  agent-browser set viewport "${size%x*}" "${size#*x}"
+  agent-browser wait --fn '(() => {
+    const frame = document.querySelector("#desktop");
+    const canvas = frame.contentDocument?.querySelector("canvas[data-live]");
+    return canvas && Math.abs(canvas.getBoundingClientRect().width - frame.clientWidth) < 3;
+  })()' --timeout 10000
+  agent-browser eval 'document.querySelector("#desktop").scrollIntoView({block: "center"})'
+  agent-browser wait 500
+  agent-browser screenshot "$RUNNER_TEMP/folio-$size.png"
+done
+echo 'Desktop scaled to phone width and back'
 [[ "$(kubectl -n folio-desktops get pods -l app=folio-desktop -o name | wc -l)" == 1 ]]
 meeting=${pod#pod/folio-}
 [[ "$(curl --cacert cert.pem -sS -o /dev/null -w '%{http_code}' "$url/$meeting/desktop")" == 401 ]]
+[[ "$(curl --cacert cert.pem -sS -o /dev/null -w '%{http_code}' -H "Origin: $url" -H "Upgrade: websocket" "$url/$meeting/stream")" == 401 ]]
 agent-browser close
 kubectl -n folio-desktops wait --for=delete "$pod" --timeout=140s

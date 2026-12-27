@@ -116,14 +116,21 @@ async function startDesktop(s) {
         "2G",
         "--cpus",
         "2",
-        "folio-desktop:workspace",
+        "folio-desktop:lab",
       ],
       90000,
     );
   } else if (JSON.parse(inspect)[0].status.state !== "running")
     await run(["container", "start", name]);
   requireLive(s);
-  await run(["container", "exec", name, "sh", "-c", "until xdotool getdisplaygeometry; do sleep 0.2; done"]);
+  await run([
+    "container",
+    "exec",
+    name,
+    "sh",
+    "-c",
+    "until xdotool getdisplaygeometry; do sleep 0.2; done",
+  ]);
   requireLive(s);
   const version = await run([
     "container",
@@ -205,7 +212,7 @@ export async function connect(m) {
   };
   sessions.set(m.id, s);
   try {
-    s.name = "folio-" + s.id;
+    s.name = "folio-lab-" + s.id;
     requireLive(s);
     for (const [role, start] of [
       ["scribe", () => join(s, "scribe")],

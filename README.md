@@ -6,13 +6,15 @@ Open [Folio administration](https://folio.syscd.space/) on the personal tailnet 
 
 Each meeting gets a new, temporary desktop pod. The existing gateway handles tailnet access. Desktops have no public Service, Tailscale sidecar, Kubernetes token or Google credentials.
 
+The [TailRemote desktop](desktop/README.md) opens in the admin page. Its headless Sway display streams H.264 through Folio’s authenticated WebSocket. Use a browser with H.264 WebCodecs support. Click the desktop to type, or tap **Keyboard** on a touchscreen.
+
 Ending the meeting deletes its pod. When Google Meet reports the bot is alone, Folio waits 90 seconds before cleanup. For a desktop-only meeting the timer starts when the last visible admin page stops reporting presence. Use **Start desktop** to get a fresh desktop. Desktop files disappear when the pod stops, including on a Folio server restart. Notes and transcripts live in PostgreSQL on a separate persistent volume.
 
 ### Deployment and verification
 
 The [Folio Application](https://github.com/yurifrl/home-systems/blob/main/k8s/applications/folio.yaml) combines this repository's Helm chart with the personal cluster's gateway and External Secrets configuration. The server reads `ADMIN_PASSWORD`, `GOOGLE_ACCOUNT_1_EMAIL` and `GOOGLE_ACCOUNT_1_PASSWORD` from its Secret. The database uses `DB_PASSWORD` from the same vault item. No account values belong in Git or image builds.
 
-[Publish Folio](.github/workflows/deploy.yml) builds `meeting-bot` and `meeting-desktop` for amd64 and arm64 and pins the pair in [k8s/values.yaml](k8s/values.yaml). Argo CD tracks main. Run [Verify Folio on Kubernetes](.github/workflows/verify.yml) to exercise the published images in an isolated cluster with a disposable password and no Google account. The test checks authentication, desktop rendering and idle deletion.
+[Publish Folio](.github/workflows/deploy.yml) builds `meeting-bot` and `meeting-desktop` for amd64 and arm64 and pins the pair in [k8s/values.yaml](k8s/values.yaml). Argo CD tracks main. Run [Verify Folio on Kubernetes](.github/workflows/verify.yml) to exercise the published images in an isolated cluster with a disposable password and no Google account. The test checks authentication, desktop rendering, remote text entry, phone sizing and idle deletion.
 
 ## Google Meet on local Kubernetes
 
@@ -61,13 +63,13 @@ Open [the meeting workspace](http://127.0.0.1:4781). The local server starts wit
 
 ## Local installation
 
-This checkout already has the desktop image, media relay, database and model. Stop the service with `bash stop.sh`. The stop script preserves desktop containers. End meetings through the app to stop their desktops. For a fresh Apple Silicon Mac, install Bun, Go, PostgreSQL CLI tools, Apple Containers, Google Chrome, agent-browser, Python 3.12 and uv. Start Apple Containers, then run:
+Stop the service with `bash stop.sh`. The stop script preserves desktop containers. End meetings through the app to stop their desktops. For a fresh Apple Silicon Mac, install Bun, Go, PostgreSQL CLI tools, Apple Containers, Google Chrome, agent-browser, Python 3.12 and uv. Start Apple Containers, then run:
 
 ```sh
 bun install --frozen-lockfile
 mkdir -p .local/deskdive
 bash lab/build-relay.sh
-container build -t folio-desktop:workspace -f desktop/Dockerfile desktop
+container build --target lab -t folio-desktop:lab -f desktop/Dockerfile desktop
 uv venv .local/venv --python 3.12
 uv pip install --python .local/venv/bin/python -r requirements.txt
 HF_HOME="$PWD/.local/hf" .local/venv/bin/python -c 'from faster_whisper import WhisperModel; WhisperModel("tiny",device="cpu",compute_type="int8")'

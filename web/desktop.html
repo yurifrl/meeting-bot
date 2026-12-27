@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Folio · TailRemote</title>
+    <style>
+      body {
+        margin: 0;
+        display: grid;
+        place-items: center;
+        height: 100dvh;
+        background: #162e27;
+        color: white;
+        font: 14px system-ui;
+      }
+      canvas {
+        width: min(100vw, 177.7778dvh);
+        height: auto;
+        touch-action: none;
+        outline: none;
+        cursor: none;
+      }
+      section {
+        position: absolute;
+        background: #162e27;
+        padding: 12px;
+        text-align: center;
+        border-radius: 8px;
+      }
+      button {
+        border: 1px solid #ccdbd4;
+        border-radius: 6px;
+        padding: 7px 12px;
+        color: #162e27;
+        background: white;
+      }
+      #type {
+        display: none;
+        position: absolute;
+        right: 8px;
+        bottom: 8px;
+      }
+      @media (pointer: coarse) {
+        #type {
+          display: block;
+        }
+      }
+      input {
+        position: fixed;
+        bottom: 0;
+        left: 0;
+        opacity: 0;
+        width: 1px;
+        font-size: 16px;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas
+      width="1280"
+      height="720"
+      tabindex="0"
+      aria-label="Remote desktop"
+    ></canvas>
+    <button id="type">Keyboard</button>
+    <input
+      aria-label="Type on desktop"
+      tabindex="-1"
+      autocapitalize="off"
+      autocomplete="off"
+      spellcheck="false"
+    />
+    <section role="status">
+      <p>Connecting to TailRemote…</p>
+      <button id="retry" hidden>Reconnect desktop</button>
+    </section>
+    <script type="module" src="/desktop.js"></script>
+  </body>
+</html>

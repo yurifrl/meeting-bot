@@ -366,7 +366,9 @@ function renderDesktop() {
     ? "Checking status…"
     : m.desktop === "starting"
       ? "Starting…"
-      : m.desktop;
+      : m.desktop === "ready"
+        ? "TailRemote"
+        : m.desktop;
   $("#startDesktop").hidden = m.desktop !== "stopped";
   $("#expandDesktop").hidden = !show;
   desktop.hidden = !show;

@@ -1,13 +1,13 @@
 set -eu
-mkdir -p -m 700 "$XDG_RUNTIME_DIR"
 umask 077
-Xvfb "$DISPLAY" -screen 0 1280x720x24 -nolisten tcp &
-display_pid=$!
-until xdotool getdisplaygeometry 2>/dev/null; do kill -0 "$display_pid"; sleep 0.2; done
-openbox &
-pulseaudio --start --exit-idle-time=-1
-pactl load-module module-null-sink sink_name=meeting
-pactl load-module module-null-sink sink_name=reply
-pactl set-default-sink reply
-pactl set-default-source meeting.monitor
-wait "$display_pid"
+: "${FOLIO_DESKTOP_KEY:?A per-pod access key is required}"
+mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+cat > "$HOME/Meeting notes.txt" <<'EOF'
+Folio   /   Meeting notes
+
+This is a private, temporary desktop.
+Save your work before ending the meeting.
+
+EOF
+export NO_AT_BRIDGE=1
+exec dbus-run-session -- sway --unsupported-gpu -c /opt/folio/sway.conf

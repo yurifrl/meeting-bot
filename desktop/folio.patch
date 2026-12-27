@@ -1,0 +1,13 @@
+--- a/linux/CMakeLists.txt
++++ b/linux/CMakeLists.txt
+@@ -220,1 +220,2 @@
+ add_executable(tailremote ${TR_LINUX_SOURCES})
++target_sources(tailremote PRIVATE src/stream.c)
+--- a/linux/src/main.c
++++ b/linux/src/main.c
+@@ -667,2 +667,5 @@
++int folio_stream(void);
++
+ int main(int argc, char **argv) {
++    if (argc == 2 && strcmp(argv[1], "--folio-stream") == 0) return folio_stream();
+     if (argc < 2) {

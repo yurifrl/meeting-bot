@@ -1,6 +1,6 @@
 import { meetCode } from "./meet/session.js";
 import { adminAccess } from "./admin.js";
-import { desktopPool, kubernetesPods } from "./desktops.js";
+import { desktopPool, desktopSockets, kubernetesPods } from "./desktops.js";
 import {
   websocket,
   upgrade,
@@ -75,6 +75,10 @@ async function route(req, tailnet, server) {
         },
       },
     );
+  if (desktops && path === "/desktop.js")
+    return new Response(Bun.file("web/desktop.js"), {
+      headers: { "Cache-Control": "no-store" },
+    });
   if (["/", "/app.js", "/style.css"].includes(path))
     return new Response(
       Bun.file("web" + (path === "/" ? "/index.html" : path)),
@@ -135,6 +139,28 @@ async function route(req, tailnet, server) {
   const [m] =
     await db`select (select code from meet_links where meeting=id) as code,id,title,source,created,elapsed,playing,closed,${db.unsafe(clock)} as ms from meetings where id=${id}`;
   if (!m || (onlyMeet && !m.code)) return error("Unknown meeting", 404);
+  if (req.method === "GET" && op) {
+    if (!desktops || m.closed || path !== "/" + id + "/" + op)
+      return error("Not found", 404);
+    if (op === "desktop")
+      return new Response(Bun.file("web/desktop.html"), {
+        headers: {
+          "Cache-Control": "no-store",
+          "X-Frame-Options": "SAMEORIGIN",
+          "Referrer-Policy": "no-referrer",
+          "Content-Security-Policy":
+            "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src " +
+            origin.replace("https:", "wss:") +
+            "; frame-ancestors 'self'; base-uri 'none'",
+        },
+      });
+    if (
+      op === "stream" &&
+      req.headers.get("upgrade")?.toLowerCase() === "websocket"
+    )
+      return desktops.upgrade(id, req, server, session.valid);
+    return error("Not found", 404);
+  }
   if (req.method === "GET") {
     const segments =
       await db`select * from segments where meeting=${id} order by ms,event`;
@@ -236,7 +262,11 @@ function serve(tailnet, port = tailnet ? 4786 : appPort) {
     port,
     idleTimeout: 120,
     maxRequestBodySize: 16000000,
-    websocket: admin || tailnet ? undefined : websocket,
+    websocket: desktops
+      ? desktopSockets
+      : admin || tailnet
+        ? undefined
+        : websocket,
     async fetch(req, server) {
       if (
         !admin &&

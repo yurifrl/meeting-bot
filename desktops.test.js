@@ -7,7 +7,7 @@ const password = "an-integration-test-password-only";
 const id = "7835333b-c498-4d32-9e8b-644c582c26df";
 test("private page, socket and logout require the correct admin origin and session", async () => {
   const guard = adminAccess(origin, password);
-  const url = origin + "/" + id + "/screen";
+  const url = origin + "/" + id + "/stream";
   expect((await guard(new Request(url))).status).toBe(401);
   const post = {
     method: "POST",
@@ -80,7 +80,13 @@ test("one isolated pod per meeting and access only when ready", async () => {
   expect(creates()).toBe(1);
   const pod = [...pods.values()][0];
   expect(pod.spec.automountServiceAccountToken).toBe(false);
-  expect(pod.spec.containers[0].env).toBeUndefined();
+  const container = pod.spec.containers[0];
+  expect(container.env).toEqual([
+    { name: "FOLIO_DESKTOP_KEY", value: expect.any(String) },
+  ]);
+  expect(container.readinessProbe.tcpSocket.port).toBe(8080);
+  expect(JSON.stringify(pod.metadata)).not.toContain(container.env[0].value);
+  expect(pool.upgrade(id, {}, {}, () => true).status).toBe(403);
   pod.status = {
     podIP: "10.244.0.12",
     conditions: [{ type: "Ready", status: "True" }],
@@ -90,6 +96,9 @@ test("one isolated pod per meeting and access only when ready", async () => {
   const other = crypto.randomUUID();
   await pool.start(other, false);
   expect(pods.size).toBe(2);
+  expect(pods.get("folio-" + other).spec.containers[0].env[0].value).not.toBe(
+    container.env[0].value,
+  );
   await pool.stop(id);
   expect(pods.size).toBe(1);
   expect(pool.state(other)).toBe("starting");
@@ -134,4 +143,67 @@ test("a disconnected call and orphans are reclaimed without touching unrelated p
   pods.set(pod.metadata.name, pod);
   await pool.reconcile();
   expect([...pods.keys()]).toEqual(["other"]);
+});
+
+test("upgrades require a current session and stop with the specific pod", async () => {
+  const { pool, pods } = setup();
+  await pool.start(id, false);
+  const pod = pods.get("folio-" + id);
+  pod.status = {
+    podIP: "10.244.0.13",
+    conditions: [{ type: "Ready", status: "True" }],
+  };
+  await pool.reconcile();
+  expect(pool.upgrade(id, {}, {}, () => false).status).toBe(403);
+  let entry;
+  const server = {
+    upgrade(_, { data }) {
+      entry = data.entry;
+      return true;
+    },
+  };
+  expect(pool.upgrade(id, {}, server, () => true)).toBeUndefined();
+  expect(entry.ip).toBe(pod.status.podIP);
+  let closed = 0;
+  for (let i = 0; i < 2; i++)
+    entry.clients.add({
+      close() {
+        closed++;
+      },
+    });
+  expect(pool.upgrade(id, {}, server, () => true).status).toBe(403);
+  pod.spec.containers[0].env[0].value = "different-instance";
+  await pool.reconcile();
+  expect(closed).toBe(2);
+  expect(pods.size).toBe(0);
+  expect(pool.upgrade(id, {}, server, () => true).status).toBe(403);
+});
+
+test("readiness and admin access fail closed on API loss", async () => {
+  let pod;
+  let unavailable = false;
+  const pool = desktopPool(
+    {
+      async list() {
+        if (unavailable) throw Error("offline");
+        return pod ? [pod] : [];
+      },
+      async create(value) {
+        pod = value;
+      },
+    },
+    "desktop-image",
+    () => null,
+  );
+  await pool.start(id, false);
+  pod.status = {
+    podIP: "10.244.0.42",
+    conditions: [{ type: "Ready", status: "True" }],
+  };
+  await pool.reconcile();
+  expect(pool.state(id)).toBe("ready");
+  unavailable = true;
+  await pool.reconcile();
+  expect(pool.state(id)).toBe("checking");
+  expect(pool.upgrade(id, {}, {}, () => true).status).toBe(403);
 });

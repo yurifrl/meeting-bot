@@ -1,15 +1,16 @@
 import { isIPv4 } from "node:net";
 
 const role = "folio-desktop";
+const port = 8080;
 const prefix = "folio-";
 const idleMs = 90_000;
 const nameFor = (id) => prefix + id;
 
-export function desktopPod(id, image, instance) {
+export function desktopPod(id, image, key) {
   return {
     apiVersion: "v1",
     kind: "Pod",
-    metadata: { name: nameFor(id), labels: { app: role, meeting: id, instance } },
+    metadata: { name: nameFor(id), labels: { app: role, meeting: id } },
     spec: {
       automountServiceAccountToken: false,
       enableServiceLinks: false,
@@ -30,6 +31,9 @@ export function desktopPod(id, image, instance) {
           name: "desktop",
           image,
           imagePullPolicy: "IfNotPresent",
+          env: [{ name: "FOLIO_DESKTOP_KEY", value: key }],
+          ports: [{ name: "stream", containerPort: port }],
+          readinessProbe: { tcpSocket: { port }, periodSeconds: 2 },
           securityContext: {
             allowPrivilegeEscalation: false,
             capabilities: { drop: ["ALL"] },
@@ -124,7 +128,10 @@ export function desktopPool(pods, image, connection, now = Date.now) {
       if (labels?.app !== role || !id || name !== nameFor(id)) continue;
       existing.add(id);
       const entry = desired.get(id);
-      if (!entry || entry.instance !== pod.metadata.labels.instance) {
+      const key = pod.spec?.containers?.[0]?.env?.find(
+        (v) => v.name === "FOLIO_DESKTOP_KEY",
+      )?.value;
+      if (!entry || entry.key !== key) {
         if (entry) {
           expire(entry);
           entry.state = "starting";
@@ -156,7 +163,7 @@ export function desktopPool(pods, image, connection, now = Date.now) {
       if (existing.has(id)) continue;
       expire(entry);
       entry.state = "starting";
-      await pods.create(desktopPod(id, image, entry.instance));
+      await pods.create(desktopPod(id, image, entry.key));
     }
   }
   function reconcile() {
@@ -182,7 +189,7 @@ export function desktopPool(pods, image, connection, now = Date.now) {
       if (!desired.has(id)) {
         desired.set(id, {
           meet,
-          instance: crypto.randomUUID(),
+          key: crypto.randomUUID(),
           clients: new Set(),
           seen: now(),
           state: "starting",
@@ -200,6 +207,62 @@ export function desktopPool(pods, image, connection, now = Date.now) {
       const entry = desired.get(id);
       if (entry) entry.seen = now();
     },
+    upgrade(id, req, server, valid) {
+      const entry = desired.get(id);
+      if (!entry?.ip || !valid() || entry.clients.size >= 2)
+        return new Response(null, { status: 403 });
+      if (!server.upgrade(req, { data: { entry, valid } }))
+        return new Response(null, { status: 400 });
+    },
     state: (id) => desired.get(id)?.state || "stopped",
   };
 }
+
+// Only the authenticated Folio server can select a pod or present its key.
+export const desktopSockets = {
+  idleTimeout: 120,
+  maxPayloadLength: 384,
+  backpressureLimit: 4194304,
+  closeOnBackpressureLimit: true,
+  open(client) {
+    const { entry, valid } = client.data;
+    if (!valid() || !entry.ip || entry.clients.size >= 2)
+      return client.close(1008);
+    entry.clients.add(client);
+    const upstream = new WebSocket(
+      "ws://" + entry.ip + ":" + port + "/stream",
+      {
+        headers: { Authorization: "Bearer " + entry.key },
+      },
+    );
+    client.data.upstream = upstream;
+    upstream.binaryType = "arraybuffer";
+    upstream.onmessage = ({ data }) => {
+      if (!valid() || typeof data === "string") return client.close(1008);
+      if (client.sendBinary(data) === 0) client.close();
+    };
+    upstream.onerror = () => client.close(1011);
+    upstream.onclose = () => client.close();
+    client.data.timer = setInterval(() => {
+      if (!valid()) client.close(1008);
+      else client.ping();
+    }, 10000);
+  },
+  message(client, line) {
+    const { upstream, valid } = client.data;
+    if (
+      !valid() ||
+      typeof line !== "string" ||
+      /[\r\n\0]/.test(line) ||
+      upstream?.readyState !== 1 ||
+      upstream.bufferedAmount > 65536
+    )
+      return client.close(1008);
+    upstream.send(line);
+  },
+  close(client) {
+    clearInterval(client.data.timer);
+    client.data.entry.clients.delete(client);
+    client.data.upstream?.close();
+  },
+};
