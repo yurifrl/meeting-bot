@@ -4,7 +4,7 @@
 
 Open [Folio administration](https://folio.syscd.space/) on the personal tailnet and sign in with the Folio admin password. Create a meeting with just a title to open a Linux desktop. Add a Google Meet link to also request transcription. The bot signs in automatically using its configured account. It runs headless and has no access to the desktop's display, keyboard or audio.
 
-Each meeting gets a new, temporary desktop pod. Folio serves its noVNC iframe over the same authenticated HTTPS origin, including the WebSocket. The existing gateway handles tailnet access. Desktops have no public Service, Tailscale sidecar, Kubernetes token or Google credentials.
+Each meeting gets a new, temporary desktop pod. The existing gateway handles tailnet access. Desktops have no public Service, Tailscale sidecar, Kubernetes token or Google credentials.
 
 Ending the meeting deletes its pod. When Google Meet reports the bot is alone, Folio waits 90 seconds before cleanup. For a desktop-only meeting the timer starts when the last visible admin page stops reporting presence. Use **Start desktop** to get a fresh desktop. Desktop files disappear when the pod stops, including on a Folio server restart. Notes and transcripts live in PostgreSQL on a separate persistent volume.
 
@@ -54,7 +54,6 @@ For a local Compose installation use `docker compose up --build`. With the defau
 
 Open [the meeting workspace](http://127.0.0.1:4781). The local server starts with `bun start`. Use **New meeting** and enter a title. Start a local WebRTC call. Audio from your device is off until you start the microphone.
 
-- **Take control** routes the pointer and keyboard to that meeting’s Linux desktop. Release control to go back to the received presentation. Use full screen for more room. The board has shortcuts for the editor, files, browser and terminal.
 - **Add step via DeskDive** asks DeskDive to click the board button over MCP. The action is specific to the board layout. DeskDive’s local safety controls stay enabled.
 - Type `/block Order API` in chat to add a block, `/note Follow up with design` to record a note, `/notes` to read notes or `/last` for the latest transcript segment. These are deterministic tools. Chat commands are separate from speech.
 - **Share audio** publishes an audio file to both bots in real time. **Transcribe recording** sends a recording directly to local Whisper. Both paths save text. The desktop and transcript can be viewed side by side.

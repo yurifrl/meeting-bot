@@ -1,6 +1,6 @@
 import { meetCode } from "./meet/session.js";
 import { adminAccess } from "./admin.js";
-import { desktopPool, desktopSockets, kubernetesPods } from "./desktops.js";
+import { desktopPool, kubernetesPods } from "./desktops.js";
 import {
   websocket,
   upgrade,
@@ -45,10 +45,6 @@ async function route(req, tailnet, server) {
   if (admin) {
     session = await admin(req);
     if (session instanceof Response) return session;
-    if (desktops && ["/desktop.js", "/vnc.js"].includes(path))
-      return new Response(
-        Bun.file(path === "/vnc.js" ? "assets/vnc.js" : "web/desktop.js"),
-      );
   } else if (tailnet) {
     if (
       !tailnet.some(
@@ -69,7 +65,6 @@ async function route(req, tailnet, server) {
     !/^\/[0-9a-f-]{36}(?:\/(?:retry|close|notes|canvas|audio))?$/.test(path)
   )
     return error("Not found", 404);
-  if (path === "/vnc.js") return new Response(Bun.file(".local/assets/vnc.js"));
   if (!admin && (path === "/call" || path === "/peer.js"))
     return new Response(
       Bun.file(path === "/call" ? "lab/room.html" : "lab/peer.js"),
@@ -87,7 +82,7 @@ async function route(req, tailnet, server) {
         headers: {
           "Cache-Control": "no-store",
           "Content-Security-Policy":
-            "default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+            "default-src 'self'; connect-src 'self' ws://127.0.0.1:4781 ws://localhost:4781; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
         },
       },
     );
@@ -140,26 +135,6 @@ async function route(req, tailnet, server) {
   const [m] =
     await db`select (select code from meet_links where meeting=id) as code,id,title,source,created,elapsed,playing,closed,${db.unsafe(clock)} as ms from meetings where id=${id}`;
   if (!m || (onlyMeet && !m.code)) return error("Unknown meeting", 404);
-  if (desktops && !m.closed && req.method === "GET") {
-    if (op === "desktop")
-      return new Response(Bun.file("web/desktop.html"), {
-        headers: {
-          "Cache-Control": "no-store",
-          "Content-Security-Policy":
-            "default-src 'self'; connect-src 'self' wss://" +
-            new URL(origin).host +
-            "; frame-ancestors 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; base-uri 'none'",
-        },
-      });
-    if (op === "screen") {
-      if (
-        req.headers.get("origin") !== origin ||
-        req.headers.get("upgrade")?.toLowerCase() !== "websocket"
-      )
-        return error("Forbidden", 403);
-      return desktops.upgrade(id, req, server, session.valid);
-    }
-  }
   if (req.method === "GET") {
     const segments =
       await db`select * from segments where meeting=${id} order by ms,event`;
@@ -200,11 +175,6 @@ async function route(req, tailnet, server) {
       if (!desktops) return error("Desktop disabled", 404);
       void desktops.start(id, !!m.code);
       return json(true);
-    case "credentials": {
-      const grant = desktops?.credentials(id);
-      if (!grant) return error("Desktop unavailable", 409);
-      return json(grant, { headers: { "Cache-Control": "no-store" } });
-    }
     case "connect":
     case "retry":
       if (desktops && (!m.code || !hasGoogle))
@@ -213,9 +183,8 @@ async function route(req, tailnet, server) {
       await connect(m);
       if (desktops) void desktops.start(id, true);
       return json(true);
-    case "caller":
-    case "control": {
-      const grant = access(id, op === "control");
+    case "caller": {
+      const grant = access(id);
       if (!grant) return error("Desktop unavailable", 409);
       return json(grant, { headers: { "Cache-Control": "no-store" } });
     }
@@ -267,7 +236,7 @@ function serve(tailnet, port = tailnet ? 4786 : appPort) {
     port,
     idleTimeout: 120,
     maxRequestBodySize: 16000000,
-    websocket: desktops ? desktopSockets : tailnet ? undefined : websocket,
+    websocket: admin || tailnet ? undefined : websocket,
     async fetch(req, server) {
       if (
         !admin &&

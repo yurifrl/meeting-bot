@@ -49,16 +49,12 @@ test("private page, socket and logout require the correct admin origin and sessi
 
 function setup() {
   let clock = 0;
-  let offline = false;
   const pods = new Map();
   const call = { active: true, admitted: true, otherParticipants: true };
   let creates = 0;
   const pool = desktopPool(
     {
-      list: async () => {
-        if (offline) throw Error("test API timeout");
-        return [...pods.values()];
-      },
+      list: async () => [...pods.values()],
       create: async (pod) => {
         creates++;
         pods.set(pod.metadata.name, pod);
@@ -73,49 +69,10 @@ function setup() {
     pool,
     call,
     pods,
-    setOffline: (value) => (offline = value),
     advance: (ms) => (clock += ms),
     creates: () => creates,
   };
 }
-test("API timeouts preserve connected viewers but block new connections and respect idle expiry", async () => {
-  const { pool, pods, setOffline, advance, creates } = setup();
-  await pool.start(id, false);
-  pods.get("folio-" + id).status = {
-    podIP: "10.244.0.12",
-    conditions: [{ type: "Ready", status: "True" }],
-  };
-  await pool.reconcile();
-  let closed = false;
-  const server = {
-    upgrade(_req, { data }) {
-      data.entry.clients.add({ close: () => (closed = true) });
-      return true;
-    },
-  };
-  const connect = () => pool.upgrade(id, {}, server, () => true);
-  expect(connect()).toBeUndefined();
-  setOffline(true);
-  await pool.reconcile();
-  expect(pool.state(id)).toBe("checking");
-  expect(closed).toBe(false);
-  expect(pool.credentials(id)).toBeNull();
-  expect(connect().status).toBe(403);
-  setOffline(false);
-  await pool.reconcile();
-  expect(pool.state(id)).toBe("ready");
-  expect(closed).toBe(false);
-  expect(creates()).toBe(1);
-  setOffline(true);
-  advance(91_000);
-  await pool.reconcile();
-  expect(closed).toBe(true);
-  expect(pool.state(id)).toBe("stopped");
-  setOffline(false);
-  await pool.reconcile();
-  expect(pods.size).toBe(0);
-});
-
 test("one isolated pod per meeting and access only when ready", async () => {
   const { pool, pods, creates } = setup();
   await Promise.all([pool.start(id, false), pool.start(id, false)]);
@@ -123,22 +80,17 @@ test("one isolated pod per meeting and access only when ready", async () => {
   expect(creates()).toBe(1);
   const pod = [...pods.values()][0];
   expect(pod.spec.automountServiceAccountToken).toBe(false);
-  expect(pod.spec.containers[0].env.map((v) => v.name)).toEqual([
-    "FOLIO_VNC_PASSWORD",
-  ]);
-  expect(pool.credentials(id)).toBeNull();
+  expect(pod.spec.containers[0].env).toBeUndefined();
   pod.status = {
     podIP: "10.244.0.12",
     conditions: [{ type: "Ready", status: "True" }],
   };
   await pool.reconcile();
-  expect(pool.credentials(id).password).toHaveLength(8);
-  expect(pool.credentials("unrelated")).toBeNull();
+  expect(pool.state(id)).toBe("ready");
   const other = crypto.randomUUID();
   await pool.start(other, false);
   expect(pods.size).toBe(2);
   await pool.stop(id);
-  expect(pool.credentials(id)).toBeNull();
   expect(pods.size).toBe(1);
   expect(pool.state(other)).toBe("starting");
 });

@@ -21,8 +21,3 @@ create table if not exists processed(
 create table if not exists presence(
  meeting uuid references meetings, role text, seen timestamptz default now(), primary key(meeting,role)
 );
-create sequence if not exists desktop_ports minvalue 16000 maxvalue 29999;
-create table if not exists desktops (
- meeting uuid primary key references meetings,
- port integer unique not null default nextval('desktop_ports') check(port=6082 or port between 16000 and 29999)
-);

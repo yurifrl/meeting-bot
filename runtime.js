@@ -1,13 +1,12 @@
 import { monitor } from "./meet/session.js";
 import { transcription } from "./stream.js";
 import { speechFrame } from "./media.js";
-// Local Apple Containers driver. Never pass user-provided commands, names or ports.
+// Local Apple Containers driver. Never pass user-provided commands, or names.
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { existsSync } from "node:fs";
 import { answer } from "./chat.js";
 import { bindBoard } from "./board.js";
-import { db } from "./db.js";
 export const meetOnly = process.env.FOLIO_MEET_ONLY === "1";
 const enabled = meetOnly || process.env.FOLIO_LOCAL === "1";
 const sessions = new Map();
@@ -103,10 +102,9 @@ function send(s, role, msg) {
   s.peers.get(role)?.send(JSON.stringify(msg));
 }
 async function startDesktop(s) {
-  const { name, port } = s;
+  const { name } = s;
   const inspect = await run(["container", "inspect", name]).catch(() => null);
   if (!inspect) {
-    if (name === "folio-board") throw Error("Previous desktop unavailable");
     await run(
       [
         "container",
@@ -118,8 +116,6 @@ async function startDesktop(s) {
         "2G",
         "--cpus",
         "2",
-        "-p",
-        "127.0.0.1:" + port + ":6080",
         "folio-desktop:workspace",
       ],
       90000,
@@ -127,29 +123,8 @@ async function startDesktop(s) {
   } else if (JSON.parse(inspect)[0].status.state !== "running")
     await run(["container", "start", name]);
   requireLive(s);
-  for (let i = 0; i < 40; i++) {
-    try {
-      if (
-        (
-          await fetch("http://127.0.0.1:" + port + "/vnc.html", {
-            signal: AbortSignal.timeout(800),
-          })
-        ).ok
-      )
-        break;
-    } catch {}
-    await Bun.sleep(400);
-  }
+  await run(["container", "exec", name, "sh", "-c", "until xdotool getdisplaygeometry; do sleep 0.2; done"]);
   requireLive(s);
-  s.password = await run([
-    "container",
-    "exec",
-    name,
-    "cat",
-    "/tmp/folio-runtime/pass",
-  ]);
-  if (!/^[0-9a-f]{8}$/.test(s.password))
-    throw Error("Desktop login unavailable");
   const version = await run([
     "container",
     "exec",
@@ -230,10 +205,7 @@ export async function connect(m) {
   };
   sessions.set(m.id, s);
   try {
-    const [slot] =
-      await db`insert into desktops(meeting) values(${m.id}) on conflict(meeting) do update set meeting=excluded.meeting returning port`;
-    s.port = slot.port;
-    s.name = s.port === 6082 ? "folio-board" : "folio-" + s.id;
+    s.name = "folio-" + s.id;
     requireLive(s);
     for (const [role, start] of [
       ["scribe", () => join(s, "scribe")],
@@ -266,15 +238,12 @@ export function status(id) {
     active: true,
     scribe: s.peers.get("scribe")?.data.receiver?.readyState === 1,
     desktop: !!s.frame && s.peers.has("desktop"),
-    control: !!s.password,
     errors: s.errors,
   };
 }
-export function access(id, control) {
+export function access(id) {
   const s = sessions.get(id);
   if (!s || s.meet) return null;
-  if (control)
-    return s.password ? { port: s.port, password: s.password } : null;
   return { key: issue(s, "caller") };
 }
 export async function disconnect(id, end = false) {
@@ -292,7 +261,7 @@ export async function disconnect(id, end = false) {
   s.unbind?.();
   s.bridge?.stdin.end();
   await Promise.all(["scribe", "desktop"].map((role) => closeBrowser(s, role)));
-  if (end && s.name && s.name !== "folio-board")
+  if (end && s.name)
     await run(["container", "stop", s.name]).catch((e) =>
       console.error(e.message),
     );

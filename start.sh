@@ -24,7 +24,6 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 0' TERM INT
-bun build web/vnc.js --target browser --outdir .local/assets
 FOLIO_LOCAL=1 FOLIO_MAIN_PORT=14782 bun server.js &
 server=$!
 sleep 1

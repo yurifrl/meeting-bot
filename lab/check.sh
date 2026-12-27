@@ -13,8 +13,6 @@ browser wait --fn 'document.querySelector("video").videoWidth>0'
 browser fill '#chat' /ping
 browser click 'form button'
 browser wait --fn 'document.querySelector("pre").textContent.includes("pong")'
-browser click '#take'
-browser wait --fn 'document.querySelector("#take").textContent==="Release control"'
 browser click '#step'
 browser wait --fn 'document.querySelector("pre").textContent.includes("verified")'
 browser frame main

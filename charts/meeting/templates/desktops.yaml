@@ -57,15 +57,6 @@ metadata:
 spec:
   podSelector: {}
   policyTypes: [Ingress, Egress]
-  ingress:
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: {{ .Release.Namespace }}
-          podSelector:
-            matchLabels:
-              app: {{ $server }}
-      ports:
-        - {protocol: TCP, port: 6080}
+  ingress: []
   egress: []
 {{- end }}

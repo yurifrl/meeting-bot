@@ -52,27 +52,8 @@ for attempt in {1..20}; do
   sleep 1
 done
 kubectl -n folio-desktops logs -f "$pod" --pod-running-timeout=75s > "$RUNNER_TEMP/desktop.log" 2>&1 &
-agent-browser wait '#desktop[src]' --timeout 90000
-agent-browser wait --fn '(() => {
-  const frame = document.querySelector("#desktop").contentDocument;
-  const canvas = frame?.querySelector("canvas");
-  if (canvas?.width !== 1280 || canvas.height !== 720) return false;
-  const pixels = canvas.getContext("2d").getImageData(0, 360, 1280, 1).data;
-  return new Uint32Array(pixels.buffer).some((value, _, row) => value !== row[0]);
-})()' --timeout 45000
-echo 'Authenticated noVNC received the desktop framebuffer'
-for size in 375x812 1600x1200; do
-  agent-browser set viewport "${size%x*}" "${size#*x}"
-  agent-browser wait --fn '(() => {
-    const frame = document.querySelector("#desktop");
-    const canvas = frame.contentDocument?.querySelector("canvas");
-    return canvas && Math.abs(canvas.getBoundingClientRect().width - frame.clientWidth) < 3;
-  })()' --timeout 10000
-done
-echo 'Desktop scaled to phone width and back'
 [[ "$(kubectl -n folio-desktops get pods -l app=folio-desktop -o name | wc -l)" == 1 ]]
 meeting=${pod#pod/folio-}
 [[ "$(curl --cacert cert.pem -sS -o /dev/null -w '%{http_code}' "$url/$meeting/desktop")" == 401 ]]
-[[ "$(curl --cacert cert.pem -sS -o /dev/null -w '%{http_code}' -X POST -H "Origin: $url" -H 'X-Studio: 1' "$url/$meeting/credentials")" == 401 ]]
 agent-browser close
 kubectl -n folio-desktops wait --for=delete "$pod" --timeout=140s

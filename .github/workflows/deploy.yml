@@ -48,11 +48,6 @@ jobs:
           if [[ "${{ matrix.image }}" == meeting-bot ]]; then
             docker run --rm --network none "$TAG" bun test
             docker run --rm --network none "$TAG" python -c 'from faster_whisper import WhisperModel; WhisperModel("tiny", device="cpu", compute_type="int8", local_files_only=True)'
-          else
-            docker run -d --name desktop --network none --cap-drop ALL -e FOLIO_VNC_PASSWORD=fixture8 "$TAG"
-            trap 'docker logs desktop --tail 30' ERR
-            sleep 5
-            docker exec desktop python3 -c 'import socket; assert socket.create_connection(("127.0.0.1",5900),5).recv(12).startswith(b"RFB"); socket.create_connection(("127.0.0.1",6080),5)'
           fi
           docker push "$TAG"
 

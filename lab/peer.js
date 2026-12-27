@@ -6,7 +6,7 @@ const send = (o) => ws.send(JSON.stringify(o));
 const log = (t) =>
   ($("pre").textContent = (t + "\n" + $("pre").textContent).slice(0, 1600));
 onunhandledrejection = (e) => log(e.reason.message);
-let role, mic, secret, source, screen, contextTimer, meeting;
+let role, mic, secret, source, screen, contextTimer;
 const peers = new Map();
 const channels = new Map();
 const canvas = $("canvas");
@@ -113,7 +113,6 @@ ws.onmessage = async (e) => {
   if (msg.role) {
     role = msg.role;
     secret = msg.secret;
-    meeting = msg.id;
     if (role !== "caller") {
       $("footer").hidden = true;
       $("#stage").hidden = true;
@@ -148,7 +147,6 @@ ws.onmessage = async (e) => {
 };
 ws.onclose = () => {
   $("#status").textContent = "Room closed";
-  release();
   mic?.stop();
   for (const pc of peers.values()) pc.close();
 };
@@ -230,69 +228,14 @@ file.onchange = async () => {
   clip.start(ctx.currentTime + 0.4);
 };
 
-let viewer;
-const take = $("#take");
-$("video").onplaying = () => {
-  $("#waiting").hidden = true;
-  take.disabled = false;
-};
+$("video").onplaying = () => { $("#waiting").hidden = true; };
 $("#expand").onclick = () => $("#stage").requestFullscreen();
-function release() {
-  const old = viewer;
-  viewer = null;
-  old?.disconnect();
-  $("#control").hidden = true;
-  take.textContent = "Take control";
-}
-take.onclick = async () => {
-  if (viewer) return release();
-  take.disabled = true;
-  try {
-    const res = await fetch("/" + meeting + "/control", {
-      method: "POST",
-      headers: { "X-Studio": "1" },
-      body: "{}",
-    });
-    if (!res.ok) throw Error("Desktop is not ready");
-    const { port, password } = await res.json();
-    const { default: RFB } = await import("/vnc.js");
-    const area = $("#control");
-    area.hidden = false;
-    area.replaceChildren();
-    const active = new RFB(area, "ws://127.0.0.1:" + port + "/websockify", {
-      credentials: { password },
-      shared: true,
-    });
-    viewer = active;
-    viewer.scaleViewport = true;
-    viewer.clipViewport = false;
-    active.addEventListener("connect", () => {
-      take.textContent = "Release control";
-      log("Keyboard and pointer connected");
-    });
-    active.addEventListener("disconnect", () => {
-      if (viewer === active) {
-        release();
-        log("Desktop control disconnected");
-      }
-    });
-    active.addEventListener("securityfailure", () =>
-      log("Desktop authentication failed"),
-    );
-  } catch (e) {
-    release();
-    log(e.message);
-  } finally {
-    take.disabled = false;
-  }
-};
 const report = () => {
   if (parent !== window)
     parent.postMessage({ height: document.body.scrollHeight }, location.origin);
 };
 new ResizeObserver(report).observe(document.body);
 window.addEventListener("pagehide", () => {
-  release();
   mic?.stop();
   ws.close();
 });

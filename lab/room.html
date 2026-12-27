@@ -44,7 +44,6 @@
         color: white;
       }
       video,
-      #control,
       #waiting {
         position: absolute;
         inset: 0;
@@ -116,14 +115,12 @@
     <header>
       <div><b>Desktop</b>　<span id="status">Connecting…</span></div>
       <div class="tools">
-        <button id="take" disabled>Take control</button
-        ><button id="expand">Full screen</button>
+        <button id="expand">Full screen</button>
       </div>
     </header>
     <div id="stage">
       <video autoplay playsinline muted></video>
       <div id="waiting">Waiting for the presenter…</div>
-      <div id="control" hidden></div>
     </div>
     <canvas width="1280" height="720" hidden></canvas>
     <footer>
