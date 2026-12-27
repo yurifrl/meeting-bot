@@ -30,8 +30,8 @@ export function freefallAgent(run, enabled = () => true) {
         if (!enabled() || !result) return;
         if (result.status === "unconfigured") {
           status = {
-            state: "off",
-            message: "No Freefall model key on this desktop",
+            state: "local",
+            message: "No model key. You can still use @Folio open a browser.",
           };
         } else if (result.status === "done" && result.actions > 0) {
           status = {

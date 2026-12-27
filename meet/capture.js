@@ -157,12 +157,16 @@
         };
       }
       joined = true;
+      // Keep the level local to this batch. A single tone can otherwise
+      // make a silent WebRTC track report speech for the rest of the call.
+      const hasAudio = tracks.size && audible;
+      audible = false;
       return {
         otherParticipants,
         state:
           context.state !== "running"
             ? "Enable audio in Chrome"
-            : tracks.size && audible
+            : hasAudio
               ? "Transcribing"
               : "Joined · waiting for audio",
         chunks: chunks.splice(0),

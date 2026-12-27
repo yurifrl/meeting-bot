@@ -20,7 +20,7 @@ Once the Listener is admitted, anyone in the meeting can send these messages in 
 | `@Folio stop sharing` | Stop the presentation and keep transcribing. |
 | `@Folio leave` | Leave the call and finish saving the transcript. Rejoin explicitly with **Reconnect** or submit a fresh Meet link. |
 
-You can also say “Folio, write me a poem.” Voice control depends on Whisper transcribing the name and request together. The Listener forwards addressed requests. Freefall runs inside the meeting desktop and sends its screen and the request to the configured vision provider. Inform participants before enabling it. See [Meet setup and privacy](meet/README.md).
+You can also say “Folio, write me a poem.” The name and request must appear together in a saved Whisper segment or Meet caption. The Listener forwards addressed requests to Freefall inside the meeting desktop. Opening the browser works locally without a model key. Navigation and writing send the desktop screen and request to the configured vision provider. Inform participants before enabling it. See [Meet setup and privacy](meet/README.md).
 
 **Freefall** starts on for each new meeting. OpenSky and DeskDive stay off. Enter a local command such as `type "Hello"`, `scroll down` or `press control+s` and choose **Run**. In Meet, say “scroll down” and select **Review in Freefall** beside the transcript line. The name “Freefall” is optional. Check the command before pressing **Run**. The switch below the desktop affects all viewers of that desktop and survives page reloads.
 

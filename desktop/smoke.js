@@ -18,6 +18,7 @@ async function deliver(revision, task, expected) {
     throw Error(
       "Freefall delivery returned " + res.status + ", expected " + expected,
     );
+  if (res.ok) return res.json();
 }
 const initial = await state();
 if (!initial.enabled) throw Error("Freefall unavailable");
@@ -27,7 +28,8 @@ async function verifyTasks() {
   await deliver(initial.revision, "Stale", 409);
   await deliver(revision, "  ", 400);
   await deliver(revision, "bad\0text", 400);
-  await deliver(revision, "open a browser", 503);
+  const result = await deliver(revision, "write a poem", 200);
+  if (result.status !== "unconfigured") throw Error("Unexpected model access");
   console.log(
     "Unauthenticated, stale, disabled and unconfigured tasks rejected",
   );

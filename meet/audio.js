@@ -1,6 +1,17 @@
 import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 
+async function terminate(child) {
+  if (child?.exitCode !== null || child.signalCode) return;
+  const force = setTimeout(() => child.kill("SIGKILL"), 1000);
+  try {
+    child.kill();
+    await child.exited;
+  } finally {
+    clearTimeout(force);
+  }
+}
+
 // Give Chromium a playback device even when the pod has no sound hardware.
 // A fresh 0700 home also isolates the agent-browser daemon and Pulse cookie.
 export async function startSpeaker(onExit, spawn = Bun.spawn) {
@@ -20,20 +31,56 @@ export async function startSpeaker(onExit, spawn = Bun.spawn) {
     PULSE_SINK: "folio",
   };
   const quiet = { stdin: "ignore", stdout: "ignore", stderr: "ignore" };
-  let daemon, closing;
+  let daemon, closing, drain, stopCapture;
+  // Only the admitted session starts recording its own virtual speaker.
+  function capture() {
+    if (closing || drain) return drain;
+    let recorder;
+    try {
+      recorder = spawn(
+        [
+          "parec",
+          "--device=folio.monitor",
+          "--raw",
+          "--format=s16le",
+          "--rate=16000",
+          "--channels=1",
+          "--latency-msec=100",
+        ],
+        { ...quiet, env, stdout: "pipe" },
+      );
+    } catch {
+      // The browser audio and caption paths remain available.
+      return;
+    }
+    let pending = Buffer.alloc(0);
+    const reading = (async () => {
+      for await (const chunk of recorder.stdout) {
+        const data = Buffer.concat([pending, chunk]);
+        // Keep five seconds at 16 kHz and discard only complete samples.
+        const excess = (data.length - 160000) & ~1;
+        pending = excess > 0 ? Buffer.from(data.subarray(excess)) : data;
+      }
+    })().catch(() => {});
+    let stopping;
+    stopCapture = () => (stopping ??= terminate(recorder).then(() => reading));
+    drain = async (final = false) => {
+      if (final) await stopCapture();
+      const pcm = pending.subarray(0, pending.length & ~1);
+      pending = Buffer.from(pending.subarray(pcm.length));
+      return pcm;
+    };
+    return drain;
+  }
   async function dispose() {
     try {
-      if (daemon?.exitCode === null && !daemon.signalCode) {
-        const force = setTimeout(() => daemon.kill("SIGKILL"), 1000);
-        try {
-          daemon.kill();
-          await daemon.exited;
-        } finally {
-          clearTimeout(force);
-        }
-      }
+      await stopCapture?.();
     } finally {
-      await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+      try {
+        await terminate(daemon);
+      } finally {
+        await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+      }
     }
   }
   const close = () => (closing ??= dispose());
@@ -80,7 +127,7 @@ export async function startSpeaker(onExit, spawn = Bun.spawn) {
           daemon.exited.then(() => {
             if (!closing) onExit?.();
           });
-          return { env, close };
+          return { env, capture, close };
         }
       }
       await Bun.sleep(50);

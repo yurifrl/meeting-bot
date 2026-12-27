@@ -619,15 +619,9 @@ function render() {
         el("small", time(s.ms) + " " + (s.lang || "").toUpperCase()),
         el("p", s.body),
       );
-      // Meet mixes all speakers and Whisper can miss the name. A line
-      // can populate the editor, but only the signed-in admin can run it.
+      // Both mixed audio and named Meet captions can populate the editor.
       const phrase = s.body.trim().replace(/^free\s?fall[,.:!?]?\s+/i, "");
-      if (
-        m.googleMeet &&
-        s.speaker === "Google Meet" &&
-        phrase &&
-        phrase.length <= command.maxLength
-      ) {
+      if (m.googleMeet && phrase && phrase.length <= command.maxLength) {
         const review = el("button", "Review in Freefall");
         review.className = "review";
         review.onclick = () => {

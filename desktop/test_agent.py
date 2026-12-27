@@ -59,6 +59,15 @@ class Screen:
 
 
 class AgentTest(unittest.IsolatedAsyncioTestCase):
+    async def test_browser_shortcut_is_local_and_idempotent(self):
+        screen = Screen()
+        with patch.object(agent, "run", screen):
+            for phrase in ["Open a browser", "open the browser", "abra o navegador"]:
+                self.assertEqual(await agent.perform(phrase, None, agent.Desktop()), "done")
+            for task in ["open a browser and find recipes", "open https://example.com", "open terminal"]:
+                self.assertEqual(await agent.perform(task, None, agent.Desktop()), "unconfigured")
+        self.assertEqual(len(screen.calls), 1)
+
     async def task(self, script, screen=None):
         self.screen = screen or Screen()
         self.model = FakeProvider(script=script, chunk=5)
@@ -203,8 +212,8 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
 class SwayTest(unittest.IsolatedAsyncioTestCase):
     async def test_real_display(self):
         desktop = agent.Desktop()
-        browser = FakeProvider(script=['open "browser"\n', 'done "Opened"\n', VERIFIED])
-        self.assertEqual(await agent.perform("Open the browser", browser, desktop), "done")
+        self.assertEqual(await agent.perform("Open a browser", None, desktop), "done")
+        await desktop.observe()
         view = await desktop.focus()
         self.assertEqual(view["app_id"], "netsurf-gtk")
         display, _ = await agent.windows()

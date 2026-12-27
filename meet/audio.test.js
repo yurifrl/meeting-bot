@@ -93,6 +93,73 @@ test("an unexpected speaker exit signals just its meeting", async () => {
   expect(daemon.kill).not.toHaveBeenCalled();
 });
 
+test("capture reads only this speaker, carries split samples and drains each byte once", async () => {
+  const { spawn } = pulseProbe();
+  const speaker = await startSpeaker(undefined, spawn);
+  const ready = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  async function* chunks() {
+    yield Buffer.from([1, 2, 3]);
+    ready.resolve();
+    await resume.promise;
+    yield Buffer.from([4, 5, 6]);
+  }
+  const kill = mock();
+  spawn.mockReturnValueOnce({
+    stdout: chunks(),
+    exitCode: null,
+    exited: Promise.resolve(),
+    kill,
+  });
+  try {
+    expect(spawn).toHaveBeenCalledTimes(2);
+    const read = speaker.capture();
+    expect(speaker.capture()).toBe(read);
+    const [args, { env }] = spawn.mock.calls[2];
+    expect(args).toEqual([
+      "parec",
+      "--device=folio.monitor",
+      "--raw",
+      "--format=s16le",
+      "--rate=16000",
+      "--channels=1",
+      "--latency-msec=100",
+    ]);
+    expect(env).toBe(speaker.env);
+    await ready.promise;
+    expect(await read()).toEqual(Buffer.from([1, 2]));
+    expect(await read()).toHaveLength(0);
+    resume.resolve();
+    expect(await read(true)).toEqual(Buffer.from([3, 4, 5, 6]));
+    expect(await read(true)).toHaveLength(0);
+  } finally {
+    resume.resolve();
+    await speaker.close();
+  }
+  expect(kill).toHaveBeenCalledTimes(1);
+});
+
+test("slow polls retain only five seconds of aligned playback and teardown stops parec", async () => {
+  const { spawn, daemon } = pulseProbe();
+  const speaker = await startSpeaker(undefined, spawn);
+  const kill = mock();
+  const data = Buffer.alloc(160005);
+  data.writeInt16LE(1234, 4);
+  spawn.mockReturnValueOnce({
+    stdout: [data],
+    exitCode: null,
+    exited: Promise.resolve(),
+    kill,
+  });
+  const read = speaker.capture();
+  await speaker.close();
+  const tail = await read();
+  expect(tail).toHaveLength(160000);
+  expect(tail.readInt16LE()).toBe(1234);
+  expect(kill).toHaveBeenCalledTimes(1);
+  expect(daemon.kill).toHaveBeenCalledTimes(1);
+});
+
 // The studio image runs this test on both supported Linux architectures.
 test.if(process.platform === "linux" && !!Bun.which("pulseaudio"))(
   "simultaneous Meet speakers serve independent output-only devices",
@@ -102,6 +169,32 @@ test.if(process.platform === "linux" && !!Bun.which("pulseaudio"))(
     try {
       second = await startSpeaker();
       expect(first.env.PULSE_SERVER).not.toBe(second.env.PULSE_SERVER);
+      const recording = first.capture();
+      const isolated = second.capture();
+      await Bun.sleep(400);
+      const player = Bun.spawn(
+        [
+          "pacat",
+          "--playback",
+          "--raw",
+          "--format=s16le",
+          "--rate=16000",
+          "--channels=1",
+          "--latency-msec=100",
+        ],
+        {
+          env: first.env,
+          stdin: new Blob([Buffer.alloc(24000, 25)]),
+          timeout: 5000,
+        },
+      );
+      expect(await player.exited).toBe(0);
+      await Bun.sleep(300);
+      const audio = await recording(true);
+      const silence = await isolated(true);
+      expect(audio.some((byte) => byte !== 0)).toBe(true);
+      expect(silence.length).toBeGreaterThan(0);
+      expect(silence.every((byte) => byte === 0)).toBe(true);
       await first.close();
       const list = (kind) => {
         const result = Bun.spawnSync(["pactl", "list", "short", kind], {

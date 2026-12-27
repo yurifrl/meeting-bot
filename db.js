@@ -22,7 +22,8 @@ export async function create(title, code) {
   });
 }
 export async function append(q, id, event, speaker, body, lang, ms) {
-  await q`insert into segments select id,${event},${speaker},${body},${lang},${ms} from meetings where id=${id} and not closed on conflict do nothing`;
+  const result = await q`insert into segments select id,${event},${speaker},${body},${lang},${ms} from meetings where id=${id} and not closed on conflict do nothing`;
+  return result.count;
 }
 
 export async function saveDocument(id, kind, content, revision) {

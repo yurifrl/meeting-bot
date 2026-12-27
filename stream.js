@@ -12,33 +12,43 @@ export function transcription(
   id,
   onError = (e) => console.error("Speech batch failed", e.message),
   onSegment,
+  query = db,
 ) {
   let chain = Promise.resolve();
   let pending = 0;
-  const buffer = bufferSpeech((who, at, bytes) => {
+  function enqueue(write) {
     if (pending >= 12) return onError(Error("Speech queue full"));
     pending++;
     chain = chain
-      .then(async () => {
-        const { segments, language } = await recognize(bytes);
-        for (const [i, seg] of segments.entries()) {
-          await append(
-            db,
-            id,
-            JSON.stringify([who, at, i]),
-            who,
-            seg.text,
-            language,
-            Math.round(seg.start * 1000) + at,
-          );
-          onSegment?.(seg.text);
-        }
-      })
+      .then(write)
       .catch(onError)
       .finally(() => pending--);
-  });
+    return chain;
+  }
+  async function save(event, speaker, text, language, at) {
+    const count = await append(query, id, event, speaker, text, language, at);
+    if (count > 0) onSegment?.(text);
+  }
+  const buffer = bufferSpeech((who, at, bytes) =>
+    enqueue(async () => {
+      const { segments, language } = await recognize(bytes);
+      for (const [i, seg] of segments.entries()) {
+        await save(
+          JSON.stringify([who, at, i]),
+          who,
+          seg.text,
+          language,
+          Math.round(seg.start * 1000) + at,
+        );
+      }
+    }),
+  );
   return {
     push: buffer.push,
+    caption({ speaker, text, at }) {
+      const event = JSON.stringify(["caption", at, speaker]);
+      return enqueue(() => save(event, speaker, text, null, at));
+    },
     end() {
       buffer.end();
       return chain;

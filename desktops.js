@@ -315,14 +315,13 @@ export function desktopPool(pods, image, connection, now = Date.now) {
         if (!response.ok) throw Error("Desktop unavailable");
         return response.json();
       }
-      const { enabled, revision, configured } = await request();
+      const { enabled, revision } = await request();
       if (
         enabled !== true ||
         !Number.isSafeInteger(revision) ||
         switchedOff.has(id)
       )
         return null;
-      if (!configured) return { status: "unconfigured" };
       const result = await request({ revision, task });
       if (desired.get(id) !== entry || entry.ip !== ip || switchedOff.has(id))
         return null;

@@ -166,7 +166,6 @@ async function deliver(req) {
     return new Response(null, { status: 400 });
   if (agent !== "on" || busy || data.revision !== revision)
     return new Response(null, { status: 409 });
-  if (!configured) return new Response(null, { status: 503 });
   busy = true;
   taskController = new AbortController();
   const signal = AbortSignal.any([req.signal, taskController.signal]);
@@ -175,8 +174,8 @@ async function deliver(req) {
     const child = Bun.spawn([python, "-EB", "/opt/folio/agent.py"], {
       env: {
         ...process.env,
-        FREEFALL_PROVIDER: provider,
-        [keys[vendor]]: modelKey,
+        FREEFALL_PROVIDER: configured ? provider : "",
+        ...(configured ? { [keys[vendor]]: modelKey } : {}),
       },
       stdin: new Blob([JSON.stringify(task)]),
       stdout: "pipe",
@@ -188,9 +187,14 @@ async function deliver(req) {
     if (
       (await child.exited) !== 0 ||
       signal.aborted ||
-      !["done", "error", "timeout", "stopped", "blocked"].includes(
-        result.status,
-      ) ||
+      ![
+        "done",
+        "error",
+        "timeout",
+        "stopped",
+        "blocked",
+        "unconfigured",
+      ].includes(result.status) ||
       !Number.isSafeInteger(result.actions) ||
       result.actions < 0
     )

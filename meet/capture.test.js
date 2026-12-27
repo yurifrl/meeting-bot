@@ -193,6 +193,8 @@ test("stop leaves just this participant once and drains silent and audible PCM",
   expect(Buffer.from(silent.chunks[0], "base64")).toEqual(Buffer.alloc(8192));
   samples(0.25);
   expect(poll().state).toBe("Transcribing");
+  samples(0);
+  expect(poll().state).toBe("Joined · waiting for audio");
   samples(0.5);
   const last = poll(true);
   expect(last.done).toBe(true);

@@ -8,6 +8,7 @@ import re
 import sys
 from urllib.parse import urlsplit
 
+from freefall import instant
 from freefall.act.events import HeldState
 from freefall.act.executor import ExecResult
 from freefall.brain import Brain, BrainConfig
@@ -163,12 +164,19 @@ class Desktop:
         if app not in LAUNCH:
             raise Blocked()
         _, previous = await windows()
-        for view in previous:
-            # A retry within one task must not create more empty notes.
-            if view.get("focused") and app == EDITOR and self.owned_note(view):
+        for view in sorted(previous, key=lambda v: not v.get("focused")):
+            if app == BROWSER and view["app_id"] == BROWSER:
+                if view.get("focused"):
+                    return
+                await focus_window(view)
+                break
+            if app == EDITOR and self.owned_note(view):
+                if not view.get("focused"):
+                    await focus_window(view)
                 return
+        else:
+            await sway(LAUNCH[app])
         titles = [view.get("name") or "" for view in previous]
-        await sway(LAUNCH[app])
         for _ in range(20):
             await asyncio.sleep(0.15)
             _, views = await windows()
@@ -363,9 +371,25 @@ class Desktop:
             return ExecResult(cmd, error="Refused")
 
 
+def open_browser(request):
+    # Freefall's instant parser handles "the" but rejects "a". Leave
+    # compound instructions and navigation to the vision agent.
+    text = re.sub(r"\bopen a (?:web )?browser\b", "open browser", request, flags=re.I)
+    if re.fullmatch(r"(?:abra|abrir) (?:o |um )?navegador[.!?]?", text, re.I):
+        text = "open browser"
+    intent = instant.match(text, platform="linux")
+    return bool(intent and intent.kind == "open" and intent.text.lower() in ("browser", "netsurf"))
+
+
 async def perform(request, provider, desktop):
     if not isinstance(request, str) or not request.strip() or len(request) > 1000:
         return "blocked"
+    if open_browser(request):
+        await desktop.launch(BROWSER)
+        desktop.actions += 1
+        return "done"
+    if provider is None:
+        return "unconfigured"
     await desktop.observe()
     brain = Brain(
         provider=provider, decider=None, ring=desktop.ring, executor=desktop,
@@ -400,7 +424,8 @@ async def main():
     desktop = Desktop()
     try:
         async with asyncio.timeout(100):
-            status = await perform(json.load(sys.stdin), get_provider(os.environ["FREEFALL_PROVIDER"]), desktop)
+            name = os.environ.get("FREEFALL_PROVIDER")
+            status = await perform(json.load(sys.stdin), get_provider(name) if name else None, desktop)
     except TimeoutError:
         status = "timeout"
     except Exception:

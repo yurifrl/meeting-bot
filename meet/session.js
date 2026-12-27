@@ -1,6 +1,7 @@
 import { login } from "./login.js";
 import { aloneTimer } from "./alone.js";
 import { readChat } from "./chat.js";
+import { readCaptions } from "./captions.js";
 import { leaveMeeting, receive } from "./tools.js";
 export function meetCode(link) {
   if (typeof link !== "string") return null;
@@ -18,6 +19,13 @@ export function meetCode(link) {
   } catch {
     return null;
   }
+}
+
+function audible(pcm) {
+  for (let i = 0; i < pcm.length; i += 2) {
+    if (Math.abs(pcm.readInt16LE(i)) > 32) return true;
+  }
+  return false;
 }
 
 export async function monitor(
@@ -38,10 +46,18 @@ export async function monitor(
   }
   const url = "https://meet.google.com/" + code;
   const alone = aloneTimer(env);
+  let readMonitor;
+  const canCaption = typeof speech.caption === "function";
+  let audioUntil = -Infinity;
+  let lastCaptionAt = -1;
   const poll = async (stop) => {
     const chat =
       !stop && s.admitted
         ? `if (!result.done) { try { result.requests = (${readChat})(); } catch {} }`
+        : "";
+    const readSpeech =
+      s.admitted && canCaption
+        ? `try { result.captions = (${readCaptions})(${stop} || !!result.done); } catch {}`
         : "";
     const expression = `(() => {
       if (location.origin !== 'https://meet.google.com' || location.pathname !== '/${code}' || !window.folioPoll)
@@ -52,6 +68,7 @@ export async function monitor(
       const result = window.folioPoll(${stop});
       window.folioPoll.active = true;
       ${chat}
+      ${readSpeech}
       return result;
     })()`;
     const {
@@ -61,6 +78,7 @@ export async function monitor(
       authFailed,
       otherParticipants,
       requests = [],
+      captions = [],
     } = await evaluate(expression);
     s.otherParticipants = otherParticipants;
     if (authFailed) {
@@ -69,12 +87,48 @@ export async function monitor(
       return true;
     }
     s.state = state;
-    let at = Date.now() - s.start - chunks.length * 256;
-    for (const chunk of chunks) {
+    const elapsed = Date.now() - s.start;
+    const frames = chunks.map((chunk) => {
       const pcm = Buffer.from(chunk, "base64");
       if (pcm.length !== 8192) throw Error("Invalid audio");
-      speech.push({ who: "Google Meet", pcm, at: Math.max(0, at) });
-      at += 256;
+      return pcm;
+    });
+    // Drain both sources on each poll so a second copy cannot spill into
+    // the next interval. Prefer incoming WebRTC speech over speaker playback.
+    const monitor = await readMonitor?.(stop || !!done);
+    const direct = frames.some(audible);
+    const playback = !direct && monitor?.length && audible(monitor);
+    // Keep the caption cursor moving during speech, discarding overlap.
+    // Allow a full Whisper batch plus a poll to drain before falling back.
+    if (state === "Transcribing" || direct || playback)
+      audioUntil = elapsed + 6000;
+    const useAudio = !canCaption || elapsed < audioUntil;
+    if (useAudio && !done && s.admitted && elapsed < audioUntil)
+      s.state = "Transcribing";
+    if (playback || (useAudio && !frames.length && monitor?.length)) {
+      speech.push({
+        who: "Google Meet",
+        pcm: monitor,
+        at: Math.max(0, Math.round(elapsed - monitor.length / 32)),
+      });
+    } else if (useAudio) {
+      let at = elapsed - frames.length * 256;
+      for (const pcm of frames) {
+        speech.push({ who: "Google Meet", pcm, at: Math.max(0, at) });
+        at += 256;
+      }
+    } else if (s.admitted) {
+      if (done) s.admitted = false;
+      for (const [i, line] of captions.entries()) {
+        const { speaker, text } = line;
+        // Preserve reading order when several rows settle in one poll.
+        lastCaptionAt = Math.max(
+          lastCaptionAt + 1,
+          elapsed - captions.length + i + 1,
+        );
+        await speech.caption({ speaker, text, at: lastCaptionAt });
+      }
+      if (lastCaptionAt >= 0 && !done) s.state = "Transcribing · Meet captions";
     }
     if (!stop && !done && s.admitted) {
       if (alone(otherParticipants))
@@ -102,13 +156,17 @@ export async function monitor(
     while (!s.stopped && !s.errors.speech) {
       if (await poll(false)) break;
       if (
+        !s.admitted &&
+        !s.stopped &&
         [
           "Transcribing",
           "Joined · waiting for audio",
           "Enable audio in Chrome",
         ].includes(s.state)
-      )
+      ) {
         s.admitted = true;
+        readMonitor = s.speaker?.capture();
+      }
       if (!s.admitted && Date.now() > deadline) {
         s.errors.meet = "Admission timed out";
         break;

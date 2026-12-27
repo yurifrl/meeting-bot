@@ -62,14 +62,12 @@ test("End closes Chrome and flushes the last partial speech window after login",
   expect(s.finished).toBe(true);
 });
 
-async function mutedDeparture(steps, reason, env = account) {
-  const s = { start: 0, errors: {} };
+async function runMeeting(steps, speech, env = account, speaker) {
+  const s = { start: 0, errors: {}, speaker };
   const browser = mock(async () => {});
-  const flush = mock();
-  const speech = bufferSpeech(flush);
-  speech.end = mock(speech.end);
   const login = ["email", true, "password", true, "signed-in"];
   const messages = [];
+  const panel = { children: [] };
   const chat = {
     ariaLabel: "Chat com todos",
     getClientRects: () => [{}],
@@ -79,14 +77,17 @@ async function mutedDeparture(steps, reason, env = account) {
   const document = {
     querySelectorAll: (selector) =>
       selector === "[data-message-id]" ? messages : [chat],
-    querySelector: () => null,
+    querySelector: (selector) =>
+      selector.includes('[role="region"]') ? panel : null,
   };
   const polls = [];
+  const states = [];
   const silence = Buffer.alloc(8192).toString("base64");
   let now = 0;
   const window = {
     folioPoll(stop) {
       polls.push(stop);
+      states.push(s.state);
       if (stop) return { done: true, chunks: [silence] };
       const step = steps[polls.length - 1];
       if (!step) throw Error("Unexpected extra poll");
@@ -97,10 +98,20 @@ async function mutedDeparture(steps, reason, env = account) {
           querySelector: () => ({ innerText: step.text }),
         });
       }
+      for (const [speaker, text] of step.captions || []) {
+        panel.children.push({
+          closest: () => null,
+          children: [
+            { querySelector: () => ({ innerText: speaker }) },
+            { innerText: text },
+          ],
+        });
+      }
       return {
-        state: "Joined · waiting for audio",
+        state: step.state || "Joined · waiting for audio",
         otherParticipants: step.others,
-        chunks: [silence],
+        chunks: step.chunks || [silence],
+        done: step.done,
       };
     },
   };
@@ -124,6 +135,20 @@ async function mutedDeparture(steps, reason, env = account) {
     sleep.mockRestore();
     clock.mockRestore();
   }
+  expect(s.errors).toEqual({});
+  expect(browser.mock.calls.slice(1)).toEqual([
+    ["open", location.href],
+    ["close"],
+  ]);
+  expect(speech.end).toHaveBeenCalledTimes(1);
+  return { s, polls, states };
+}
+
+async function mutedDeparture(steps, reason, env = account) {
+  const flush = mock();
+  const speech = bufferSpeech(flush);
+  speech.end = mock(speech.end);
+  const { s, polls } = await runMeeting(steps, speech, env);
   expect(s).toMatchObject({
     admitted: false,
     stopped: true,
@@ -131,13 +156,7 @@ async function mutedDeparture(steps, reason, env = account) {
     leaveReason: reason,
     state: "Disconnected",
   });
-  expect(s.errors).toEqual({});
   expect(polls).toEqual([...steps.map(() => false), true]);
-  expect(browser.mock.calls.slice(1)).toEqual([
-    ["open", location.href],
-    ["close"],
-  ]);
-  expect(speech.end).toHaveBeenCalledTimes(1);
   expect(flush).toHaveBeenCalledTimes(1);
   expect(flush.mock.calls[0][2].length).toBe(44 + polls.length * 8192);
 }
@@ -151,6 +170,147 @@ test("a new chat leave request ends a muted call without rejoining", async () =>
     ],
     "Left Meet on request",
   );
+});
+
+test("silent Meet saves only settled captions and flushes the last row on leave", async () => {
+  const speech = { push: mock(), caption: mock(), end: mock() };
+  const { states, s } = await runMeeting(
+    [
+      { at: 0 },
+      { at: 500, captions: [["Ana", "First line"]], text: "history" },
+      { at: 2500, text: "private chat" },
+      { at: 2750, captions: [["Jo", "Last line"]], text: "@Folio leave" },
+    ],
+    speech,
+  );
+  expect(states).toContain("Transcribing · Meet captions");
+  expect(s.leaveReason).toBe("Left Meet on request");
+  expect(speech.caption.mock.calls).toEqual([
+    [{ speaker: "Ana", text: "First line", at: 2500 }],
+    [{ speaker: "Jo", text: "Last line", at: 2750 }],
+  ]);
+  expect(speech.push).not.toHaveBeenCalled();
+});
+
+test("natural departure flushes pending captions once in reading order", async () => {
+  const speech = { push: mock(), caption: mock(), end: mock() };
+  const { polls } = await runMeeting(
+    [
+      { at: 0 },
+      {
+        at: 500,
+        captions: [
+          ["Ana", "One"],
+          ["Ana", "Two"],
+        ],
+      },
+      { at: 600, done: true },
+    ],
+    speech,
+  );
+  expect(polls).toEqual([false, false, false]);
+  expect(speech.caption.mock.calls).toEqual([
+    [{ speaker: "Ana", text: "One", at: 599 }],
+    [{ speaker: "Ana", text: "Two", at: 600 }],
+  ]);
+});
+
+test("speaker capture starts at admission and supplies only silent WebRTC intervals", async () => {
+  const speech = { push: mock(), caption: mock(), end: mock() };
+  const playback = Buffer.alloc(3200, 1);
+  const direct = Buffer.alloc(8192, 2);
+  const final = Buffer.alloc(1600, 3);
+  const read = mock()
+    .mockResolvedValueOnce(Buffer.alloc(3200))
+    .mockResolvedValueOnce(playback)
+    .mockResolvedValueOnce(playback)
+    .mockResolvedValueOnce(final);
+  const started = [];
+  const speaker = {
+    capture: () => {
+      started.push(Date.now());
+      return read;
+    },
+  };
+  const { states } = await runMeeting(
+    [
+      { at: 0, state: "Waiting for admission" },
+      { at: 500 },
+      { at: 1200, captions: [["Ana", "Overlap"]] },
+      { at: 3200 },
+      { at: 4200, chunks: [direct.toString("base64")] },
+      { at: 5000, chunks: [], done: true },
+    ],
+    speech,
+    account,
+    speaker,
+  );
+  expect(started).toEqual([500]);
+  expect(read.mock.calls).toEqual([[false], [false], [false], [true]]);
+  expect(states).toContain("Transcribing");
+  expect(speech.caption).not.toHaveBeenCalled();
+  expect(speech.push.mock.calls).toEqual([
+    [{ who: "Google Meet", pcm: playback, at: 3100 }],
+    [{ who: "Google Meet", pcm: direct, at: 3944 }],
+    [{ who: "Google Meet", pcm: final, at: 4950 }],
+  ]);
+});
+
+for (const signal of ["Transcribing", "PCM"]) {
+  test(
+    signal + " suppresses overlapping captions during the audio batch",
+    async () => {
+      const speech = { push: mock(), caption: mock(), end: mock() };
+      const pcm = (sample) => {
+        const data = Buffer.alloc(8192);
+        data.writeInt16LE(sample, 8190);
+        return data.toString("base64");
+      };
+      await runMeeting(
+        [
+          { at: 0 },
+          { at: 500, captions: [["Ana", "Keep"]] },
+          { at: 2500, chunks: [pcm(-32)] },
+          { at: 2600, captions: [["Ana", "Overlap"]] },
+          {
+            at: 4600,
+            state: signal === "Transcribing" ? signal : undefined,
+            chunks: [pcm(0), pcm(signal === "PCM" ? -33 : 0)],
+          },
+          { at: 5500, captions: [["Ana", "After switch"]], done: true },
+        ],
+        speech,
+      );
+      expect(speech.caption.mock.calls).toEqual([
+        [{ speaker: "Ana", text: "Keep", at: 2500 }],
+      ]);
+      expect(speech.push.mock.calls.map(([frame]) => frame.at)).toEqual([
+        4088, 4344, 5244,
+      ]);
+    },
+  );
+}
+
+test("captions recover after a notification tone without replaying overlapping words", async () => {
+  const speech = { push: mock(), caption: mock(), end: mock() };
+  const speaker = {
+    capture: () => mock().mockResolvedValueOnce(Buffer.alloc(3200, 2)),
+  };
+  await runMeeting(
+    [
+      { at: 0 },
+      { at: 500, captions: [["Ana", "Folio, leave."]] },
+      { at: 2750 },
+      { at: 7050, captions: [["Ana", "Folio, share screen."]] },
+      { at: 9150, done: true },
+    ],
+    speech,
+    account,
+    speaker,
+  );
+  expect(speech.caption.mock.calls).toEqual([
+    [{ speaker: "Ana", text: "Folio, share screen.", at: 9150 }],
+  ]);
 });
 
 test("a muted call ends at the configured interval after the roster is known", async () => {

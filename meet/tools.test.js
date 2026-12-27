@@ -102,7 +102,8 @@ test("Freefall reports missing keys, disabled tools and unverified tasks", async
   expect(run).not.toHaveBeenCalled();
   const unconfigured = freefallAgent(async () => ({ status: "unconfigured" }));
   await unconfigured.ask("test");
-  expect(unconfigured.status.state).toBe("off");
+  expect(unconfigured.status.state).toBe("local");
+  expect(unconfigured.status.message).toContain("@Folio open a browser");
   for (const request of [
     async () => {
       throw Error("private info");
