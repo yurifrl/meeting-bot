@@ -22,7 +22,16 @@ function report(freefall) {
 addEventListener("message", (event) => {
   if (event.origin !== location.origin || event.source !== parent) return;
   const request = event.data?.freefall;
-  if (typeof request !== "string" || !/^(on|off|run .+)$/.test(request)) return;
+  if (typeof request !== "string") return;
+  if (request !== "on" && request !== "off") {
+    if (!request.startsWith("run ")) return;
+    if (
+      request.length > 1004 ||
+      !request.slice(4).trim() ||
+      /[\r\n\0]/.test(request)
+    )
+      return report("unsupported");
+  }
   if (canvas.dataset.live && socket?.readyState === WebSocket.OPEN)
     send("freefall " + request);
   else report("disconnected");
@@ -61,7 +70,10 @@ function connect() {
     if (data === "paste sent") return notify("Paste sent to desktop.");
     if (data === "paste busy") return notify("Desktop busy. Try again.");
     if (data === "paste error") return notify("Could not paste text.");
-    if (typeof data === "string") return report(data.slice(9));
+    if (typeof data === "string") {
+      if (data.startsWith("freefall ")) report(data.slice(9));
+      return;
+    }
     if (decoder.state !== "configured" || decoder.decodeQueueSize > 30)
       return ws.close();
     decoder.decode(

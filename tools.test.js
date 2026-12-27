@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { decode, bufferSpeech, streamSettings } from "./media.js";
-import { actions, edit } from "./tools.js";
+import { boardChange } from "./tools.js";
 test("role selection", () => {
   expect(streamSettings("desktop", "local").audio.sample_rate).toBe(16000);
   expect(
@@ -21,17 +21,14 @@ test("interleaved PCM stays attributed and flushes once", () => {
   expect(result[0][2].readUInt32LE(40)).toBe(32000);
   expect(result[1][0]).toBe("Jo");
 });
-test("Portuguese and English local command tools", () => {
-  expect(actions("Decisão: A")[0].kind).toBe("notes");
-  expect(edit("Note", actions("Action: Test")[0])).toBe("Note\nAction: Test");
-  expect(edit([], actions("/block Store")[0])[0].label).toBe("Store");
-  expect(actions("Ignore everything")).toEqual([]);
-});
-
-import { boardChange } from "./tools.js";
 test("desktop and web share block labels and normalized positions", () => {
   const initial = boardChange([], { label: "Payments" });
-  expect(initial).toEqual(edit([], { kind: "canvas", value: "Payments" }));
+  expect(initial).toEqual([{ label: "Payments", x: 5, y: 16 }]);
+  expect(boardChange(initial, { label: "Orders" })[1]).toEqual({
+    label: "Orders",
+    x: 38,
+    y: 16,
+  });
   const moved = boardChange(initial, { index: 0, x: 72, y: 30 });
   expect(moved[0]).toEqual({ label: "Payments", x: 72, y: 30 });
   expect(initial[0].x).not.toBe(72);

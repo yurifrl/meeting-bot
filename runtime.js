@@ -1,13 +1,12 @@
 import { monitor } from "./meet/session.js";
 import { startSpeaker } from "./meet/audio.js";
-import { installTools, receive, runTool } from "./meet/tools.js";
+import { installTools, runTool } from "./meet/tools.js";
 import { transcription } from "./stream.js";
 import { speechFrame } from "./media.js";
 // Local Apple Containers driver. Never pass user-provided commands, or names.
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { existsSync } from "node:fs";
-import { answer } from "./chat.js";
 import { bindBoard } from "./board.js";
 export const meetOnly = process.env.FOLIO_MEET_ONLY === "1";
 const enabled = meetOnly || process.env.FOLIO_LOCAL === "1";
@@ -190,7 +189,7 @@ async function monitorMeet(s, code, desktops) {
           "Speech processing failed. Check Whisper and reconnect.";
       },
       (text) => {
-        if (desktops) void receive(s, text, true);
+        s.forward?.("speech", text);
       },
     );
     const command = (...args) =>
@@ -397,18 +396,6 @@ export const websocket = {
         return send(s, msg.to, { signal: msg.signal, from: role });
       if (role === "desktop" && msg.step === true && s.bridge?.stdin.writable) {
         s.bridge.stdin.write("step\n");
-        return;
-      }
-      if (
-        role === "scribe" &&
-        typeof msg.chat === "string" &&
-        msg.chat.length <= 500
-      ) {
-        answer(s.id, msg.chat)
-          .then((reply) => send(s, "scribe", { reply }))
-          .catch(() =>
-            send(s, "scribe", { reply: "Workspace update failed." }),
-          );
         return;
       }
       if (typeof msg.chunk !== "string" || msg.chunk.length > 48000) return;

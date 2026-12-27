@@ -100,14 +100,8 @@ agent-browser reload
 agent-browser wait '#freefall:not([hidden]) #freefallToggle[aria-checked="false"]:enabled' --timeout 45000
 agent-browser click '#freefallToggle'
 agent-browser wait '#freefallToggle[aria-checked="true"]'
-for command in 'press enter' 'type "Freefall live"' 'press control+s'; do
-  agent-browser fill '#freefallCommand' "$command"
-  agent-browser click '#freefallRun'
-  agent-browser wait --fn 'document.querySelector("#freefallCommand").value === ""'
-done
-sleep 1
-kubectl -n folio-desktops exec "$pod" -- grep -q 'Freefall live' '/home/ubuntu/Meeting notes.txt'
-echo "Freefall persisted the off switch across reloads and saved text when re-enabled"
+agent-browser wait --fn 'document.querySelector("#freefallResult").textContent.includes("API key") && document.querySelector("#freefallRun").disabled'
+echo "Unconfigured Freefall explicitly reports a missing key after the switch is restored"
 agent-browser eval '(() => {
   const page = document.querySelector("#desktop").contentDocument;
   page.querySelector("#paste").click();
@@ -115,9 +109,16 @@ agent-browser eval '(() => {
   page.querySelector("dialog form").requestSubmit();
 })()'
 agent-browser wait --fn 'document.querySelector("#desktop").contentDocument.querySelector("output").textContent === "Paste sent to desktop."'
-agent-browser fill '#freefallCommand' 'press control+s'
-agent-browser click '#freefallRun'
-agent-browser wait --fn 'document.querySelector("#freefallCommand").value === ""'
+agent-browser eval '(async () => {
+  const canvas = document.querySelector("#desktop").contentDocument.querySelector("canvas");
+  canvas.focus();
+  for (const [code, pressed, ctrlKey] of [
+    ["ControlLeft", true, true], ["KeyS", true, true], ["KeyS", false, true], ["ControlLeft", false, false]
+  ]) {
+    canvas.dispatchEvent(new KeyboardEvent(pressed ? "keydown" : "keyup", {code, ctrlKey}));
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+})()'
 sleep 1
 kubectl -n folio-desktops exec "$pod" -- grep -qF 'Olá, Folio!' '/home/ubuntu/Meeting notes.txt'
 kubectl -n folio-desktops exec "$pod" -- grep -q '^freefall off' '/home/ubuntu/Meeting notes.txt'
@@ -143,9 +144,9 @@ agent-browser close
 kubectl -n folio-desktops exec "$pod" -c gateway -- /opt/folio/start-gateway.sh --test
 kubectl -n folio-desktops exec "$pod" -c desktop -- sh -ec '
   test -z "${FREEFALL_API_KEY:-}${FOLIO_DESKTOP_KEY:-}${GOOGLE_ACCOUNT_1_PASSWORD:-}"
-  grep -qx "Freefall checked" "$HOME"/Folio-*.txt
+  grep -qx "Freefall checked" "$HOME/Meeting notes.txt"
 '
-echo "Freefall saw and operated the separate desktop with admin closed"
+echo "A scripted provider drove the real Freefall loop on Sway with admin closed"
 kubectl -n folio-desktops wait --for=delete "$pod" --timeout=140s
 
 # Run the unmodified server, browser, speaker, Whisper, Postgres and desktop
@@ -174,7 +175,7 @@ phase() {
 wait_for_call() {
   for attempt in {1..100}; do
     call=$(api "$url/$meeting")
-    if jq -e '.connection | .errors != {} or .presentation.error or .freefall.state == "error" or .freefall.state == "local"' <<<"$call" >/dev/null; then break; fi
+    if jq -e '.connection | .errors != {} or .presentation.error or .freefall.state == "error"' <<<"$call" >/dev/null; then break; fi
     if jq -e "$1" <<<"$call" >/dev/null; then return; fi
     if jq -e '.connection.active == false' <<<"$call" >/dev/null; then break; fi
     sleep 1
@@ -188,13 +189,16 @@ check_audio() {
   jq -e --argjson count "$1" '(.segments | length == $count) and .desktop == "stopped"
     and .connection.freefall == {"state":"ready"}
     and (.segments[-1] | .speaker == "Google Meet" and .lang == "en" and (.body | test("open.*browser"; "i")))' <<<"$call"
-  [[ -z "$(kubectl -n folio-desktops get "$pod" --ignore-not-found -o name)" ]]
+  [[ $(jq -r .desktop <<<"$call") == stopped ]]
 }
 check_audio 1
 echo "Whisper saved private speaker playback without captions or a desktop"
 phase rtc
 check_audio 2
-echo "Whisper separately saved the incoming WebRTC track without a desktop"
+echo "Whisper separately saved the incoming WebRTC track without starting the graphical session"
+kubectl -n folio-desktops wait --for=condition=Ready "$pod" --timeout=90s
+kubectl -n folio-desktops exec "$pod" -- sh -ec 'test ! -e "$XDG_RUNTIME_DIR/activate"'
+
 open_admin
 agent-browser set viewport 1440 1040
 agent-browser wait '#startDesktop:not([hidden]):enabled'
@@ -202,27 +206,36 @@ agent-browser wait '#shareScreen:enabled'
 agent-browser wait --fn 'document.querySelector("#desktop").hidden && !document.querySelector("#desktop").hasAttribute("src")'
 agent-browser screenshot "$RUNNER_TEMP/folio-demand-1440x1040.png"
 agent-browser close
-[[ -z "$(kubectl -n folio-desktops get "$pod" --ignore-not-found -o name)" ]]
-phase share
+# No real model key in release CI. Addressed chat must reach Freefall and
+# explicitly report the missing key, with no handler in the Listener.
+phase request
+wait_for_call '.connection.freefall.state == "unconfigured" and .desktop == "stopped"'
+kubectl -n folio-desktops exec "$pod" -- sh -ec 'test ! -e "$XDG_RUNTIME_DIR/activate"'
+echo "A new Meet request reached its own pod without a model or a shortcut"
+tool() {
+  api --json "$(jq -nc --arg name "$1" '{name:$name}')" "$url/$meeting/tool" | jq -e '. == true'
+}
+tool share_screen
 wait_for_call '.desktop == "ready" and .connection.presentation.state == "sharing"'
-echo "A chat command started the desktop and delivered a nonblank video frame to the call"
+echo "The share_screen tool started the graphical desktop and delivered nonblank video"
 phase caption
-wait_for_call '.connection.freefall | .state == "ready" and .message != null'
-jq -e '(.segments | length == 3) and
-  (.segments[-1] | .speaker == "Test speaker" and .lang == null and .body == "Hey, Folio, open a browser.")' <<<"$call"
+wait_for_call '(.segments | length == 3) and .connection.freefall.state == "unconfigured"'
+jq -e '(.segments[-1] | .speaker == "Test speaker" and .lang == null and .body == "Hey, Folio, open a browser.")' <<<"$call"
 kubectl -n folio-desktops exec "$pod" -c gateway -- sh -ec \
   'swaymsg -s "$XDG_RUNTIME_DIR"/sway-ipc.*.sock -r -t get_tree' | \
-  jq -e '.. | objects | select(.app_id? == "netsurf-gtk" and .focused) | .app_id'
-echo "A saved, addressed caption triggered Freefall and focused NetSurf with admin closed"
+  jq -e '[.. | objects | select(.app_id? == "netsurf-gtk")] | length == 0'
+echo "No browser action without a model"
 open_admin
 agent-browser set viewport 1440 1040
 agent-browser wait --fn 'document.querySelector("#desktop")?.contentDocument?.querySelector("canvas[data-live]") && /browser/i.test(document.querySelector("#feed").innerText)' --timeout 45000
 agent-browser screenshot "$RUNNER_TEMP/folio-speech-1440x1040.png"
 agent-browser close
-phase stop
+tool stop_sharing
 wait_for_call '.connection.presentation.state == "idle" and .desktop == "ready"'
-# The fixture only posts the leave message after the actual video track ends.
-phase leave
+# Require proof inside the page that the video ended and the browser API was restored.
+phase confirm
+"${listener[@]}" timeout 15s sh -ec 'until test -f /tmp/meet/stopped; do sleep 0.25; done'
+tool leave
 wait_for_call '.connection | .active == false and .state == "Disconnected" and .leaveReason == "Left Meet on request"'
 kubectl -n folio-desktops wait --for=delete "$pod" --timeout=60s
-echo "The Listener ignored old chat, acted on a new leave command and removed the desktop"
+echo "The Listener stopped the video, left and removed the meeting pod"

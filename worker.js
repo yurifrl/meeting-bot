@@ -1,25 +1,9 @@
 import { listen, recognize } from "./stream.js";
 import { db, append } from "./db.js";
-import { actions, edit } from "./tools.js";
 const role = process.argv[2];
-async function project() {
-  await db.begin(async (tx) => {
-    const pending =
-      await tx`select s.*,m.source from segments s join meetings m on s.meeting=m.id where not exists(select 1 from processed p where p.meeting=s.meeting and p.event=s.event) order by s.ms,s.event limit 50 for update of s`;
-    for (const s of pending) {
-      const claim =
-        await tx`insert into processed values(${s.meeting},${s.event}) on conflict do nothing returning event`;
-      if (!claim.length) continue;
-      const ops = actions(s.body);
-      for (const op of ops) {
-        const [doc] =
-          await tx`select content from documents where meeting=${s.meeting} and kind=${op.kind} for update`;
-        await tx`update documents set content=${JSON.stringify(edit(doc.content, op))}::text::jsonb,revision=revision+1 where meeting=${s.meeting} and kind=${op.kind}`;
-      }
-    }
-  });
-}
-if (role !== "workspace") listen(role);
+if (role !== "desktop" && role !== "transcriber")
+  throw Error("Unknown worker role");
+listen(role);
 if (role === "transcriber")
   Bun.serve({
     hostname: process.env.BIND || "127.0.0.1",
@@ -60,11 +44,3 @@ if (role === "transcriber")
       return Response.json({ count: segments.length });
     },
   });
-while (role === "workspace") {
-  try {
-    await project();
-  } catch (e) {
-    console.error(role, e.message);
-  }
-  await Bun.sleep(900);
-}

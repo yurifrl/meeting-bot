@@ -25,6 +25,10 @@ Bun.serve({
     if (hostname === "meet.google.com") {
       if (pathname === "/aaa-bbbb-ccc") return new Response(file("call.html"));
       if (pathname === "/command.wav") return new Response(file("command.wav"));
+      if (pathname === "/stopped" && req.method === "POST") {
+        await Bun.write(file("stopped"), "ok");
+        return new Response("ok");
+      }
       if (pathname === "/phase") return new Response(file("phase"));
     }
     return new Response(null, { status: 404 });

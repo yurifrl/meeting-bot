@@ -1,23 +1,3 @@
-export function meetingCommand(text) {
-  if (typeof text !== "string") return null;
-  switch (text.trim().toLowerCase().replace(/\s+/g, " ")) {
-    case "@folio start desktop":
-    case "@folio iniciar desktop":
-      return "start_desktop";
-    case "@folio share screen":
-    case "@folio compartilhar tela":
-      return "share_screen";
-    case "@folio stop sharing":
-    case "@folio parar compartilhamento":
-      return "stop_sharing";
-    case "@folio leave":
-    case "@folio sair":
-      return "leave";
-    default:
-      return null;
-  }
-}
-
 export function presentationController(driver) {
   let status,
     opening,

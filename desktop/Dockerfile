@@ -35,8 +35,46 @@ RUN tar xzf /tmp/freefall.tar.gz --strip-components=1 && \
 
 FROM base AS desktop
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
- sway swaybg grim wtype ca-certificates dbus-daemon mousepad thunar netsurf-gtk wl-clipboard fonts-dejavu-core adwaita-icon-theme tini python3 \
+ sway swaybg grim wtype ca-certificates dbus-daemon fuzzel mousepad thunar netsurf-gtk galculator drawing \
+ wl-clipboard fonts-dejavu-core adwaita-icon-theme tini python3 \
  libx264-164 libxkbcommon0 libssl3t64 libpam0g libpipewire-0.3-0t64 libei1 && rm -rf /var/lib/apt/lists/*
+# Fuzzel searches only these packaged desktop entries. The search string is
+# never a command. Restore the normal data paths for each launched application.
+RUN <<'EOF'
+set -eu
+mkdir -p /opt/folio/applications
+application() {
+    binary=$(command -v "$1")
+    printf '[Desktop Entry]\nType=Application\nName=%s\nGenericName=%s\nExec=%s\n' \
+        "$2" "$3" "$binary${4:+ $4}" > "/opt/folio/applications/$1.desktop"
+}
+application netsurf-gtk Browser 'NetSurf Web Browser' about:blank
+application galculator Calculator 'Scientific Calculator'
+application drawing Drawing 'Image Editor'
+application thunar Files 'File Manager'
+application mousepad 'Text Editor' 'Notes'
+EOF
+COPY <<'EOF' /opt/folio/fuzzel.ini
+[main]
+launch-prefix=/usr/bin/env -u XDG_DATA_HOME -u XDG_DATA_DIRS
+layer=overlay
+prompt="Apps  "
+font=DejaVu Sans:size=12
+icons-enabled=no
+lines=5
+horizontal-pad=20
+vertical-pad=12
+inner-pad=6
+
+[colors]
+background=fcfdfbff
+text=18362eff
+match=126444ff
+selection=1d5745ff
+selection-text=ffffffff
+selection-match=b9f2d6ff
+border=83c9aaff
+EOF
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/
 COPY --from=native /src/build/tailremote /usr/local/bin/
 COPY --from=native /src/LICENSE /src/THIRD_PARTY_LICENSES.md /usr/share/doc/tailremote/
@@ -46,8 +84,8 @@ RUN tailremote --version
 ENV HOME=/home/ubuntu XDG_RUNTIME_DIR=/tmp/folio-runtime XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway \
  WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman GDK_BACKEND=wayland
 WORKDIR /home/ubuntu
-COPY --chmod=755 new-note.sh start-gateway.sh test.sh /opt/folio/
-COPY boot.sh sway.conf gateway.js actions.py agent.py test_agent.py smoke.js /opt/folio/
+COPY --chmod=755 start-gateway.sh test.sh /opt/folio/
+COPY boot.sh sway.conf gateway.js agent.py test_agent.py intake.py test_intake.py smoke.js /opt/folio/
 USER 1000:1000
 ENTRYPOINT ["/usr/bin/tini","--"]
 CMD ["bash","/opt/folio/boot.sh"]

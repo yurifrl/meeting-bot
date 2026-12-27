@@ -26,9 +26,6 @@ services:
     <<: *app
     command: ["bun", "worker.js", "desktop"]
     ports: ["127.0.0.1:4785:4785"]
-  workspace:
-    <<: *app
-    command: ["bun", "worker.js", "workspace"]
   speech:
     build: { context: ., target: speech }
 volumes:

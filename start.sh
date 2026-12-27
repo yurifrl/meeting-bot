@@ -28,7 +28,7 @@ FOLIO_LOCAL=1 FOLIO_MAIN_PORT=14782 bun server.js &
 server=$!
 sleep 1
 kill -0 "$server"
-for role in transcriber workspace desktop; do bun worker.js "$role" & done
+for role in transcriber desktop; do bun worker.js "$role" & done
 if test -x .local/venv/bin/python; then .local/venv/bin/python speech.py & fi
 echo 'http://127.0.0.1:4781'
 wait "$server"

@@ -42,19 +42,21 @@ async function send(port, trigger) {
 }
 await Promise.all([send(4784, "per_participant"), send(4785, "mixed")]);
 await send(4784, "per_participant");
-await call(id + "/audio", Bun.file(".local/sample.aiff"));
-await call(id + "/line", { text: "Decision: Verify the retry path." });
-await call(id + "/line", { text: "/block Checkout" });
+const uploaded = await call(id + "/audio", Bun.file(".local/sample.aiff"));
+const notes = "Verify the retry path.";
+const canvas = [{ label: "Checkout", x: 38, y: 60 }];
+await call(id + "/notes", { revision: 0, content: notes });
+await call(id + "/canvas", { revision: 0, content: canvas });
 await Bun.sleep(3500);
 const m = await call(id);
-console.log(id, m.segments, m.docs);
-assert.equal(m.segments.length, 4);
+assert.ok(uploaded.count > 0);
+assert.equal(m.segments.length, uploaded.count + 1);
 assert.match(
   m.segments.find((s) => s.speaker === "Speaker A").body,
   /payment/i,
 );
-assert.match(m.docs.notes.content, /Verify/);
-assert.equal(m.docs.canvas.content.length, 1);
+assert.equal(m.docs.notes.content, notes);
+assert.deepEqual(m.docs.canvas.content, canvas);
 const stale = await fetch(url + id + "/notes", {
   method: "POST",
   headers: { "X-Studio": "1" },

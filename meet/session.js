@@ -2,7 +2,7 @@ import { login } from "./login.js";
 import { aloneTimer } from "./alone.js";
 import { readChat } from "./chat.js";
 import { readCaptions } from "./captions.js";
-import { leaveMeeting, receive } from "./tools.js";
+import { leaveMeeting } from "./tools.js";
 export function meetCode(link) {
   if (typeof link !== "string") return null;
   try {
@@ -136,7 +136,7 @@ export async function monitor(
     if (!stop && !done && s.admitted) {
       if (alone(otherParticipants))
         leaveMeeting(s, "Left Meet after being alone");
-      for (const request of requests) void receive(s, request);
+      for (const text of requests) s.forward?.("chat", text);
       if (s.presentation?.status.state === "sharing" && !s.checkingShare) {
         s.checkingShare = s.presentation.refresh().finally(() => {
           s.checkingShare = null;

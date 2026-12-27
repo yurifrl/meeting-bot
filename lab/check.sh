@@ -10,9 +10,7 @@ browser set viewport 1440 960
 browser wait '#room'
 browser frame '#room'
 browser wait --fn 'document.querySelector("video").videoWidth>0'
-browser fill '#chat' /ping
-browser click 'form button'
-browser wait --fn 'document.querySelector("pre").textContent.includes("pong")'
+browser wait '#step:enabled'
 browser click '#step'
 browser wait --fn 'document.querySelector("pre").textContent.includes("verified")'
 browser frame main

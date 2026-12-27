@@ -166,13 +166,6 @@ section .row {
 #notes p {
   margin: 8px 0;
 }
-#notes b {
-  color: var(--pine);
-  font-weight: 600;
-}
-#notes .action {
-  color: #915b27;
-}
 #board {
   position: relative;
   background:

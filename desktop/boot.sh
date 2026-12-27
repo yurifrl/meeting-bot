@@ -7,11 +7,19 @@ else
 fi
 mkdir -p -m 700 "$XDG_RUNTIME_DIR"
 chmod 00700 "$XDG_RUNTIME_DIR"
+if [ "${1:-}" = "--desktop-only" ]; then
+  while [ ! -f "$XDG_RUNTIME_DIR/activate" ]; do sleep 0.2; done
+fi
 cat > "$HOME/Meeting notes.txt" <<'EOF'
 Folio   /   Meeting notes
 
 This is a private, temporary desktop.
 Save your work before ending the meeting.
+
+Super + Space   Find an app
+Alt + Tab       Switch apps
+Super + F       Toggle full screen
+Super + Q       Close the current window
 
 EOF
 export NO_AT_BRIDGE=1

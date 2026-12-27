@@ -12,7 +12,7 @@ googleSecret: ""
 meetAloneMinutes: 5
 tailnetSecret: ""
 imagePullPolicy: IfNotPresent
-components: [server, transcriber, workspace, speech]
+components: [server, transcriber, speech]
 postgres:
   enabled: false
   persistOnNode: false

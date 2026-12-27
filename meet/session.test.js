@@ -67,7 +67,7 @@ async function runMeeting(
   speaker,
   expectedErrors = {},
 ) {
-  const s = { start: 0, errors: {}, speaker };
+  const s = { start: 0, errors: {}, speaker, forward: mock() };
   const browser = mock(async () => {});
   const login = ["email", true, "password", true, "signed-in"];
   const messages = [];
@@ -164,15 +164,18 @@ async function mutedDeparture(steps, reason, env = account) {
   expect(flush).not.toHaveBeenCalled();
 }
 
-test("a new chat leave request ends a muted call without rejoining", async () => {
-  await mutedDeparture(
+test("a chat request cannot end a call without a desktop decision", async () => {
+  const { s } = await runMeeting(
     [
       { at: 0, others: true },
-      { at: 750, others: true, text: "@Folio leave" }, // Existing history
+      { at: 750, others: true, text: "@Folio leave" },
       { at: 2250, others: true, text: "@Folio leave" },
+      { at: 3000, done: true },
     ],
-    "Left Meet on request",
+    { push: mock(), end: mock() },
   );
+  expect(s.forward.mock.calls).toEqual([["chat", "@Folio leave"]]);
+  expect(s.leaveReason).toBeUndefined();
 });
 
 test("silent Meet saves only settled captions and flushes the last row on leave", async () => {
@@ -183,14 +186,16 @@ test("silent Meet saves only settled captions and flushes the last row on leave"
       { at: 500, captions: [["Ana", "First line"]], text: "history" },
       { at: 2500, text: "private chat" },
       { at: 2750, captions: [["Jo", "Last line"]], text: "@Folio leave" },
+      { at: 2900, done: true },
     ],
     speech,
   );
   expect(states).toContain("Transcribing · Meet captions");
-  expect(s.leaveReason).toBe("Left Meet on request");
+  expect(s.leaveReason).toBeUndefined();
+  expect(s.forward).toHaveBeenCalledWith("chat", "@Folio leave");
   expect(speech.caption.mock.calls).toEqual([
     [{ speaker: "Ana", text: "First line", at: 2500 }],
-    [{ speaker: "Jo", text: "Last line", at: 2750 }],
+    [{ speaker: "Jo", text: "Last line", at: 2900 }],
   ]);
   expect(speech.push).not.toHaveBeenCalled();
 });

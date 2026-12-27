@@ -1,6 +1,6 @@
-import { meetingCommand, presentationController } from "./presentation.js";
+import { presentationController } from "./presentation.js";
 import { openSource, presenter } from "./presenter.js";
-import { freefallAgent } from "./freefall.js";
+import { desktopBridge } from "./freefall.js";
 
 function admitted(s) {
   return s?.admitted && !s.finished && !s.stopped;
@@ -14,8 +14,8 @@ export function leaveMeeting(s, reason) {
   void s.presentation?.close();
 }
 
-export async function runTool(s, name) {
-  if (!admitted(s)) return false;
+export async function runTool(s, name, cancel) {
+  if (!admitted(s) || cancel?.aborted) return false;
   if (name === "leave") {
     leaveMeeting(s, "Left Meet on request");
     return true;
@@ -23,26 +23,18 @@ export async function runTool(s, name) {
   if (name === "start_desktop") return s.startDesktop?.() ?? false;
   if (!s.presentation || !["share_screen", "stop_sharing"].includes(name))
     return false;
-  const status = await s.presentation.run(name);
-  return (
-    !status.error &&
-    status.state === (name === "share_screen" ? "sharing" : "idle")
-  );
-}
-
-// Only these exact tools can change meeting state. Model replies are data.
-export function receive(s, text, voice = false) {
-  if (!admitted(s) || typeof text !== "string") return;
-  const prefix = voice
-    ? /^\s*(?:hey,?\s+)?f[oó]lio[,.:]?\s+/i
-    : /^\s*@folio\s+/i;
-  if (!prefix.test(text)) return;
-  const request = text.replace(prefix, "").trim();
-  const command = meetingCommand(
-    "@Folio " + (voice ? request.replace(/[.!?]$/, "") : request),
-  );
-  if (command) return runTool(s, command);
-  return s.freefall?.ask(request);
+  const stop = () => void s.presentation.run("stop_sharing");
+  if (name === "share_screen")
+    cancel?.addEventListener("abort", stop, { once: true });
+  try {
+    const status = await s.presentation.run(name);
+    return (
+      !status.error &&
+      status.state === (name === "share_screen" ? "sharing" : "idle")
+    );
+  } finally {
+    cancel?.removeEventListener("abort", stop);
+  }
 }
 
 export function installTools(s, code, browser, desktops) {
@@ -80,12 +72,12 @@ export function installTools(s, code, browser, desktops) {
       (frame, end) => desktops.subscribe(id, frame, end),
     ),
   );
-  s.freefall = freefallAgent(
-    async (request, signal) => {
-      await ready(signal);
-      signal.throwIfAborted();
-      return desktops.freefall(id, request, signal);
-    },
+  s.freefall = desktopBridge(
     () => desktops.freefallEnabled(id),
+    (source, text, signal) => desktops.forward(id, source, text, signal),
+    (tool, cancel) => runTool(s, tool, cancel),
   );
+  s.forward = (source, text) => {
+    if (admitted(s)) return s.freefall.forward(source, text);
+  };
 }

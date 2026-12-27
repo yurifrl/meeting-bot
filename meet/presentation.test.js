@@ -1,28 +1,5 @@
 import { expect, test } from "bun:test";
-import { meetingCommand, presentationController } from "./presentation.js";
-
-test("only complete commands addressed to Folio control presentation", () => {
-  expect(meetingCommand("@Folio start desktop")).toBe("start_desktop");
-  expect(meetingCommand("@Folio iniciar desktop")).toBe("start_desktop");
-  expect(meetingCommand("  @FOLIO  share\tscreen ")).toBe("share_screen");
-  expect(meetingCommand("@Folio stop sharing")).toBe("stop_sharing");
-  expect(meetingCommand("@Folio leave")).toBe("leave");
-  expect(meetingCommand("@Folio sair")).toBe("leave");
-  expect(meetingCommand("@Folio compartilhar tela")).toBe("share_screen");
-  expect(meetingCommand("@Folio parar compartilhamento")).toBe("stop_sharing");
-  for (const text of [
-    null,
-    ["@Folio share screen"],
-    "share screen",
-    "@FolioBot share screen",
-    "@Folio start desktop then share screen",
-    "please @Folio share screen",
-    "@Folio share screen https://example.org",
-    "@Folio share screen\n@Folio stop sharing",
-    "@Folio stop sharing!",
-  ])
-    expect(meetingCommand(text)).toBeNull();
-});
+import { presentationController } from "./presentation.js";
 
 function meeting() {
   const calls = [];

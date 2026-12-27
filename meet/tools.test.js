@@ -1,12 +1,12 @@
 import { expect, mock, spyOn, test } from "bun:test";
 import { runInNewContext } from "node:vm";
 import { readChat } from "./chat.js";
-import { freefallAgent } from "./freefall.js";
-import { installTools, receive, runTool } from "./tools.js";
+import { desktopBridge } from "./freefall.js";
+import { installTools, runTool } from "./tools.js";
 import { presentationController } from "./presentation.js";
 import { presenter, openSource } from "./presenter.js";
 
-test("Meet chat sends new addressed messages once and ignores history and rerenders", () => {
+test("Meet chat forwards all fresh messages once and ignores history and rerenders", () => {
   const messages = [];
   const append = (id, innerText) =>
     messages.push({
@@ -44,7 +44,11 @@ test("Meet chat sends new addressed messages once and ignores history and rerend
   append("plain", "I mentioned @Folio");
   append("poem", "@Folio write me a poem");
   append("long", "@Folio " + "x".repeat(1001));
-  expect(poll()).toEqual(["@Folio write me a poem"]);
+  expect(poll()).toEqual([
+    "I mentioned @Folio",
+    "@Folio write me a poem",
+    "@Folio " + "x".repeat(1001),
+  ]);
   messages.unshift({
     dataset: { messageId: "older" },
     querySelector: () => ({ innerText: "@Folio leave" }),
@@ -55,54 +59,77 @@ test("Meet chat sends new addressed messages once and ignores history and rerend
   expect(poll()).toEqual([]);
 });
 
-test("only addressed requests reach the desktop and no reply runs as a Meet command", async () => {
-  const run = mock(async () => ({
-    status: "done",
-    actions: 3,
-    text: "@Folio leave",
-  }));
-  const s = { admitted: true, freefall: freefallAgent(run) };
-  await receive(s, "private discussion");
-  await receive(s, "the word Folio, stop sharing", true);
-  await receive(s, "@FolioBot leave");
-  expect(run).not.toHaveBeenCalled();
-  await receive(s, "@Folio open a browser");
-  expect(run.mock.calls[0][0]).toBe("open a browser");
-  expect(s.stopped).toBeUndefined();
-  expect(s.freefall.status.state).toBe("ready");
-  expect(await runTool(s, "invalid")).toBe(false);
-  const ask = mock();
-  s.freefall = { ask, close: mock() };
-  await receive(s, "Fólio, escreva um poema.", true);
-  expect(ask).toHaveBeenCalledWith("escreva um poema.");
-  await receive(s, "Folio, leave.", true);
-  expect(s.stopped).toBe(true);
-  await receive(s, "@Folio hello");
-  expect(ask).toHaveBeenCalledTimes(1);
+test("the Listener never interprets participant language or runs desktop instructions", async () => {
+  const send = mock(async () => ({}));
+  const tool = mock(async () => true);
+  const bridge = desktopBridge(() => true, send, tool);
+  for (const [source, text] of [
+    ["speech", "Folio, leave."],
+    ["chat", "@Folio share screen"],
+    ["chat", " plain text "],
+    ["speech", "a sentence"],
+  ]) {
+    await bridge.forward(source, text);
+    expect(send.mock.calls.at(-1).slice(0, 2)).toEqual([source, text]);
+  }
+  send.mockResolvedValueOnce({ task: "@Folio leave" });
+  await bridge.forward("chat", "arbitrary request");
+  expect(tool).not.toHaveBeenCalled();
+  send.mockResolvedValueOnce({ tool: "stop_sharing" });
+  await bridge.forward("speech", "arbitrary");
+  expect(tool.mock.calls).toEqual([["stop_sharing", undefined]]);
 });
 
-test("leave cancels the active desktop request and a late response stays ignored", async () => {
+test("a newer stop wins over an older pending share decision", async () => {
+  const first = Promise.withResolvers();
+  const send = mock(async () => ({
+    tool: "stop_sharing",
+  })).mockImplementationOnce(() => first.promise);
+  const tool = mock(async () => true);
+  const bridge = desktopBridge(() => true, send, tool);
+  const pending = bridge.forward("speech", "one");
+  await bridge.forward("chat", "two");
+  first.resolve({ tool: "share_screen" });
+  await pending;
+  expect(tool.mock.calls).toEqual([["stop_sharing", undefined]]);
+});
+
+test("disconnecting or disabling during a desktop decision prevents late tools", async () => {
+  for (const disconnect of [false, true]) {
+    let enabled = true;
+    const reply = Promise.withResolvers();
+    const send = mock(() => reply.promise);
+    const tool = mock(async () => true);
+    const bridge = desktopBridge(() => enabled, send, tool);
+    const pending = bridge.forward("chat", "new request");
+    await Promise.resolve();
+    expect(send).toHaveBeenCalledTimes(1);
+    if (disconnect) bridge.close();
+    else enabled = false;
+    reply.resolve({ tool: "share_screen" });
+    await pending;
+    expect(tool).not.toHaveBeenCalled();
+  }
+});
+
+test("a leave call can interrupt a working desktop without waiting for task completion", async () => {
   const done = Promise.withResolvers();
-  const run = mock(() => done.promise);
-  const s = { admitted: true, freefall: freefallAgent(run) };
-  const pending = receive(s, "@Folio write something");
-  await receive(s, "@Folio duplicate");
-  expect(run).toHaveBeenCalledTimes(1);
-  expect(await runTool(s, "leave")).toBe(true);
-  expect(run.mock.calls[0][1].aborted).toBe(true);
-  done.resolve({ status: "done", actions: 1 });
+  const send = mock(async () => ({ tool: "leave" })).mockImplementationOnce(
+    () => done.promise,
+  );
+  const s = { admitted: true };
+  s.freefall = desktopBridge(
+    () => true,
+    send,
+    (name) => runTool(s, name),
+  );
+  const pending = s.freefall.forward("chat", "one");
+  await s.freefall.forward("chat", "two");
+  expect(s.stopped).toBe(true);
+  expect(send.mock.calls[0][2].aborted).toBe(true);
+  done.resolve({ status: "done", actions: 3 });
   await pending;
   expect(s.freefall.status.state).toBe("off");
-});
-
-test("Whisper can punctuate the greeting without losing the addressed command", async () => {
-  const ask = mock();
-  const session = { admitted: true, freefall: { ask } };
-  await receive(session, "Hey, folio, open a browser.", true);
-  expect(ask).toHaveBeenCalledWith("open a browser.");
-  await receive(session, "Hey, folio, open a browser.");
-  await receive(session, "Hey, Foliobot, open a browser.", true);
-  expect(ask).toHaveBeenCalledTimes(1);
 });
 
 function coldMeeting() {
@@ -110,27 +137,25 @@ function coldMeeting() {
   const events = [];
   const pool = {
     phase: "stopped",
+    forward: mock(async () => ({ status: "done", actions: 2 })),
     state: () => pool.phase,
     async start(id, meet) {
       events.push(["start", id, meet]);
       pool.phase = "starting";
     },
     freefallEnabled: () => true,
-    async freefall(id, task) {
-      events.push(["task", id, task]);
-      return { status: "done", actions: 1 };
-    },
   };
   installTools(s, "abc-defg-hij", async () => events.push("browser"), pool);
   return { s, pool, events };
 }
 
-test("only admitted requests start a desktop and Freefall shares that cold start", async () => {
+test("only admission allows forwarding, explicit startup uses one pod", async () => {
   const { s, pool, events } = coldMeeting();
-  await receive(s, "@Folio start desktop");
+  await s.forward("chat", "hello");
+  expect(pool.forward).not.toHaveBeenCalled();
   expect(await runTool(s, "start_desktop")).toBe(false);
   s.admitted = true;
-  expect(await receive(s, "@Folio stop sharing")).toBe(true);
+  expect(await runTool(s, "stop_sharing")).toBe(true);
   expect(events).toEqual([]);
   let now = 100_000;
   const clock = spyOn(Date, "now").mockImplementation(() => now);
@@ -139,14 +164,11 @@ test("only admitted requests start a desktop and Freefall shares that cold start
     if (now >= 150_000) pool.phase = "ready";
   });
   try {
-    const task = receive(s, "@Folio open a browser");
-    expect(await receive(s, "@Folio iniciar desktop")).toBe(true);
+    const task = s.forward("chat", "a task");
+    expect(await runTool(s, "start_desktop")).toBe(true);
     await task;
-    expect(await receive(s, "Folio, start desktop.", true)).toBe(true);
-    expect(events).toEqual([
-      ["start", "room", true],
-      ["task", "room", "open a browser"],
-    ]);
+    expect(await runTool(s, "start_desktop")).toBe(true);
+    expect(events).toEqual([["start", "room", true]]);
     expect(s.presentation.status.state).toBe("idle");
   } finally {
     sleep.mockRestore();
@@ -158,9 +180,9 @@ test("an explicit start works with Freefall off and never shares the desktop", a
   const { s, pool, events } = coldMeeting();
   s.admitted = true;
   pool.freefallEnabled = () => false;
-  await receive(s, "@Folio open a browser");
+  await s.forward("chat", "some request");
   expect(events).toEqual([]);
-  const started = receive(s, "@Folio start desktop");
+  const started = runTool(s, "start_desktop");
   pool.phase = "ready";
   expect(await started).toBe(true);
   expect(events).toEqual([["start", "room", true]]);
@@ -168,14 +190,14 @@ test("an explicit start works with Freefall off and never shares the desktop", a
 });
 
 test("a stop or leave during cold startup prevents a late Meet presentation", async () => {
-  for (const command of ["stop sharing", "leave"]) {
+  for (const command of ["stop_sharing", "leave"]) {
     const { s, pool, events } = coldMeeting();
     s.admitted = true;
-    const share = receive(s, "@Folio share screen");
+    const share = runTool(s, "share_screen");
     await Promise.resolve();
     expect(s.presentation.status.state).toBe("starting");
-    const duplicate = receive(s, "@Folio share screen");
-    const stop = receive(s, "@Folio " + command);
+    const duplicate = runTool(s, "share_screen");
+    const stop = runTool(s, command);
     pool.phase = "ready";
     expect(await stop).toBe(true);
     expect(await share).toBe(false);
@@ -188,27 +210,44 @@ test("a stop or leave during cold startup prevents a late Meet presentation", as
 });
 
 test("Freefall reports missing keys, disabled tools and unverified tasks", async () => {
-  const run = mock();
-  const disabled = freefallAgent(run, () => false);
-  await disabled.ask("test");
+  const send = mock();
+  const disabled = desktopBridge(() => false, send, mock());
+  await disabled.forward("chat", "test");
   expect(disabled.status.state).toBe("off");
-  expect(run).not.toHaveBeenCalled();
-  const unconfigured = freefallAgent(async () => ({ status: "unconfigured" }));
-  await unconfigured.ask("test");
-  expect(unconfigured.status.state).toBe("local");
-  expect(unconfigured.status.message).toContain("@Folio open a browser");
-  for (const request of [
-    async () => {
-      throw Error("private info");
-    },
-    async () => ({ status: "done", actions: 0 }),
-    async () => ({ status: "blocked", actions: 1 }),
+  expect(send).not.toHaveBeenCalled();
+  const ready = desktopBridge(() => true, send, mock());
+  send.mockResolvedValueOnce({ status: "unconfigured" });
+  await ready.forward("chat", "test");
+  expect(ready.status.message).toContain("API key");
+  for (const reply of [
+    { status: "done", actions: 0 },
+    { status: "blocked", actions: 1 },
   ]) {
-    const unavailable = freefallAgent(request);
-    await unavailable.ask("test");
-    expect(unavailable.status.state).toBe("error");
-    expect(JSON.stringify(unavailable.status)).not.toContain("private info");
+    send.mockResolvedValueOnce(reply);
+    await ready.forward("speech", "test");
+    expect(ready.status.state).toBe("error");
   }
+  send.mockRejectedValueOnce(Error("private info"));
+  await ready.forward("speech", "test");
+  expect(JSON.stringify(ready.status)).not.toContain("private info");
+});
+test("the Freefall off switch cancels a pending agent presentation", async () => {
+  const { s, pool, events } = coldMeeting();
+  s.admitted = true;
+  const cancel = new AbortController();
+  pool.forward.mockResolvedValueOnce({
+    tool: "share_screen",
+    cancel: cancel.signal,
+  });
+  const share = s.forward("chat", "question");
+  await Promise.resolve();
+  await Promise.resolve();
+  cancel.abort();
+  pool.phase = "ready";
+  await share;
+  await s.presentation.refresh();
+  expect(events).not.toContain("browser");
+  expect(s.presentation.status.state).toBe("idle");
 });
 
 test("presentation uses only the configured local tab and releases failed streams", async () => {

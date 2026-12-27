@@ -17,7 +17,6 @@
       }
       header,
       footer,
-      form,
       .tools {
         display: flex;
         align-items: center;
@@ -58,7 +57,6 @@
         border-radius: 0;
       }
       button,
-      input,
       label {
         font: 13px system-ui;
         padding: 8px 11px;
@@ -78,24 +76,8 @@
       button:disabled {
         opacity: 0.5;
       }
-      .primary {
-        background: #235845;
-        color: white;
-      }
-      .primary:hover {
-        background: #286d52;
-      }
       footer {
         padding: 12px 0;
-      }
-      form {
-        flex: 1;
-        min-width: 192px;
-      }
-      input {
-        min-width: 75px;
-        flex: 1;
-        width: 100px;
       }
       pre {
         white-space: pre-wrap;
@@ -132,14 +114,6 @@
           accept="audio/*"
           hidden /></label
       ><button id="step" disabled>Add step via DeskDive</button>
-      <form>
-        <input
-          id="chat"
-          placeholder="Message · /help"
-          required
-          maxlength="140"
-        /><button class="primary">Send</button>
-      </form>
     </footer>
     <pre aria-live="polite"></pre>
     <script type="module" src="/peer.js"></script>

@@ -1,4 +1,4 @@
-{{- $portsByComponent := dict "server" (list 4781) "transcriber" (list 4782 4784) "workspace" (list) "desktop" (list 4785) "speech" (list 4783) }}
+{{- $portsByComponent := dict "server" (list 4781) "transcriber" (list 4782 4784) "desktop" (list 4785) "speech" (list 4783) }}
 {{- range $name := $.Values.components }}
 {{- $ports := index $portsByComponent $name }}
 {{- $id := printf "%s-%s" $.Release.Name $name }}

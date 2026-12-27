@@ -56,16 +56,10 @@
             </button>
             <small id="meetToolStatus" role="status"></small>
           </div>
-          <small>
-            In Meet chat, send <code>@Folio start desktop</code>,
-            <code>@Folio share screen</code>,
-            <code>@Folio stop sharing</code> or <code>@Folio leave</code>.
-            <span id="meetPoem" hidden
-              >Try <code>@Folio open a browser</code> or
-              <code>@Folio write me a poem</code>. Opening the browser works
-              locally. Model tasks send the request and desktop screenshots to
-              the provider.</span
-            >
+          <small id="meetTasks" hidden>
+            Type <code>@Folio</code> in Meet chat or say “Hey Folio” followed by
+            your request. Freefall sends addressed requests to the model
+            provider and includes screenshots for desktop tasks.
           </small>
         </div>
         <iframe
@@ -105,14 +99,19 @@
           <div class="line" id="freefallControls" hidden>
             <input
               id="freefallCommand"
-              aria-label="Freefall command"
-              placeholder="Try “scroll down” or “type Hello”"
+              aria-label="Freefall desktop task"
+              aria-describedby="freefallPrivacy freefallResult"
+              placeholder="Describe what to do on this desktop"
               autocomplete="off"
-              maxlength="120"
+              maxlength="1000"
               required
             />
             <button class="primary" id="freefallRun">Run</button>
           </div>
+          <small id="freefallPrivacy" hidden>
+            Freefall sends your request and desktop screenshots to the vision
+            provider. Switch it off to stop a task.
+          </small>
           <small id="freefallResult" role="status"></small>
         </form>
         <small>

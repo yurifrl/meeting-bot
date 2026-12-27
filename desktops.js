@@ -78,18 +78,9 @@ export function desktopPod(id, image, key) {
           ],
           ports: [{ name: "stream", containerPort: port }],
           readinessProbe: { tcpSocket: { port }, periodSeconds: 2 },
-          // Each half checks its peer. With Never, both exit on either failure.
-          livenessProbe: {
-            exec: {
-              command: [
-                "sh",
-                "-c",
-                'exec swaymsg -s "$XDG_RUNTIME_DIR"/sway-ipc.*.sock -t get_version',
-              ],
-            },
-            periodSeconds: 5,
-            timeoutSeconds: 3,
-          },
+          // A dormant pod has no compositor. A terminated GUI container is
+          // terminal even while the gateway is running (restartPolicy: Never).
+          livenessProbe: { tcpSocket: { port }, periodSeconds: 5 },
         },
         {
           ...common,
@@ -143,7 +134,7 @@ export function kubernetesPods(namespace) {
 }
 
 function available(entry) {
-  return entry?.ip && entry.clients.size < 2;
+  return entry?.ip && entry.state === "ready" && entry.clients.size < 2;
 }
 
 function openStream(entry) {
@@ -154,11 +145,39 @@ function openStream(entry) {
   return upstream;
 }
 
-export function desktopPool(pods, image, connection, now = Date.now) {
+async function gateway(entry, path, body, signal) {
+  const ip = entry.ip;
+  if (!ip) throw Error("Desktop unavailable");
+  const timeout = AbortSignal.timeout(path === "events" ? 195000 : 6500);
+  const response = await fetch("http://" + ip + ":" + port + "/" + path, {
+    method: body ? "POST" : "GET",
+    headers: {
+      Authorization: "Bearer " + entry.key,
+      "Content-Type": "application/json",
+    },
+    body: body && JSON.stringify(body),
+    redirect: "error",
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  });
+  if (!response.ok || entry.ip !== ip) throw Error("Desktop unavailable");
+  return response.json();
+}
+
+export function desktopPool(
+  pods,
+  image,
+  connection,
+  now = Date.now,
+  request = gateway,
+) {
   const desired = new Map();
   const switchedOff = new Set();
   let running;
   function expire(entry) {
+    if (entry.ip) {
+      entry.turn.abort();
+      entry.turn = new AbortController();
+    }
     entry.ip = null;
     for (const client of entry.clients) client.close(1000, "Desktop stopped");
     entry.clients.clear();
@@ -179,6 +198,26 @@ export function desktopPool(pods, image, connection, now = Date.now) {
       return true;
     return now() - entry.seen >= idleMs;
   }
+  async function refresh(entry) {
+    if (!entry.ip || entry.state === "ready") return;
+    const { ip, activate } = entry;
+    try {
+      const { display } = activate
+        ? await request(entry, "display", {})
+        : await request(entry, "freefall");
+      if (ip === entry.ip && activate === entry.activate) {
+        entry.state = ["starting", "ready", "stopped", "error"].includes(
+          display,
+        )
+          ? display
+          : "checking";
+        if (display === "ready" || display === "starting")
+          entry.activate = true;
+      }
+    } catch {
+      if (ip === entry.ip) entry.state = "checking";
+    }
+  }
   async function sync() {
     // A slow Kubernetes API must not keep an empty meeting accessible.
     for (const [id, entry] of desired) {
@@ -188,6 +227,7 @@ export function desktopPool(pods, image, connection, now = Date.now) {
     }
     const list = await pods.list();
     const existing = new Set();
+    const checks = [];
     for (const pod of list) {
       const { labels, name, deletionTimestamp } = pod.metadata;
       const id = labels?.meeting;
@@ -207,7 +247,8 @@ export function desktopPool(pods, image, connection, now = Date.now) {
       }
       if (
         deletionTimestamp ||
-        ["Succeeded", "Failed"].includes(pod.status?.phase)
+        ["Succeeded", "Failed"].includes(pod.status?.phase) ||
+        pod.status?.containerStatuses?.some((c) => c.state?.terminated)
       ) {
         expire(entry);
         desired.delete(id);
@@ -218,12 +259,16 @@ export function desktopPool(pods, image, connection, now = Date.now) {
         (c) => c.type === "Ready" && c.status === "True",
       );
       const ip = pod.status?.podIP;
-      if (entry.ip && entry.ip !== ip) expire(entry);
+      if (entry.ip && entry.ip !== ip) {
+        expire(entry);
+        entry.state = "starting";
+      }
       entry.ip = ready && isIPv4(ip) ? ip : null;
       if (!entry.ip) expire(entry);
-      entry.state = entry.ip
-        ? "ready"
-        : pod.status?.containerStatuses?.[0]?.state?.waiting?.reason ||
+      if (entry.ip) checks.push(refresh(entry));
+      else
+        entry.state =
+          pod.status?.containerStatuses?.[0]?.state?.waiting?.reason ||
           "starting";
     }
     for (const [id, entry] of desired) {
@@ -238,6 +283,7 @@ export function desktopPool(pods, image, connection, now = Date.now) {
         });
       await pods.create(pod);
     }
+    await Promise.all(checks);
   }
   function reconcile() {
     if (!running)
@@ -256,26 +302,37 @@ export function desktopPool(pods, image, connection, now = Date.now) {
         });
     return running;
   }
+  function provision(id, meet, activate) {
+    if (!desired.has(id)) {
+      desired.set(id, {
+        meet,
+        activate,
+        turn: new AbortController(),
+        inCall: false,
+        key: crypto.randomUUID(),
+        setFreefall(enabled) {
+          if (desired.get(id) !== this) return;
+          if (enabled === !switchedOff.has(id)) return;
+          this.turn.abort();
+          this.turn = new AbortController();
+          if (enabled) switchedOff.delete(id);
+          else switchedOff.add(id);
+        },
+        clients: new Set(),
+        seen: now(),
+        state: "starting",
+      });
+    }
+    if (activate) {
+      const entry = desired.get(id);
+      entry.activate = true;
+      if (entry.state === "stopped") entry.state = "starting";
+    }
+    return reconcile();
+  }
   return {
     reconcile,
-    start(id, meet) {
-      if (!desired.has(id)) {
-        desired.set(id, {
-          meet,
-          inCall: false,
-          key: crypto.randomUUID(),
-          setFreefall(enabled) {
-            if (desired.get(id) !== this) return;
-            if (enabled) switchedOff.delete(id);
-            else switchedOff.add(id);
-          },
-          clients: new Set(),
-          seen: now(),
-          state: "starting",
-        });
-      }
-      return reconcile();
-    },
+    start: (id, meet) => provision(id, meet, true),
     stop(id) {
       switchedOff.delete(id);
       const entry = desired.get(id);
@@ -288,42 +345,51 @@ export function desktopPool(pods, image, connection, now = Date.now) {
       if (entry) entry.seen = now();
     },
     freefallEnabled: (id) => !switchedOff.has(id),
-    // No stream slot is needed. Pin the task to this pod and switch revision.
-    async freefall(id, task, signal) {
-      const entry = desired.get(id);
-      const ip = entry?.ip;
-      async function request(body) {
-        if (!ip || desired.get(id) !== entry || entry.ip !== ip)
-          throw Error("Desktop changed");
-        const response = await fetch(
-          "http://" + ip + ":" + port + "/freefall",
-          {
-            method: body ? "POST" : "GET",
-            headers: {
-              Authorization: "Bearer " + entry.key,
-              "Content-Type": "application/json",
-            },
-            body: body && JSON.stringify(body),
-            redirect: "error",
-            signal: AbortSignal.any([
-              signal,
-              AbortSignal.timeout(body ? 125000 : 10000),
-            ]),
-          },
-        );
-        if (!response.ok) throw Error("Desktop unavailable");
-        return response.json();
+    async forward(id, source, text, signal) {
+      signal.throwIfAborted();
+      if (switchedOff.has(id)) return {};
+      if (!desired.has(id)) {
+        if (connection(id)?.otherParticipants === false) return {};
+        void provision(id, true, false);
       }
-      const { enabled, revision } = await request();
-      if (
-        enabled !== true ||
-        !Number.isSafeInteger(revision) ||
-        switchedOff.has(id)
-      )
-        return null;
-      const result = await request({ revision, task });
-      if (desired.get(id) !== entry || entry.ip !== ip || switchedOff.has(id))
-        return null;
+      const entry = desired.get(id);
+      const { turn } = entry;
+      const deadline = now() + 90000;
+      while (!entry.ip && desired.get(id) === entry && now() < deadline) {
+        signal.throwIfAborted();
+        await Bun.sleep(350);
+      }
+      const ip = entry.ip;
+      const valid = () =>
+        ip &&
+        entry.ip === ip &&
+        desired.get(id) === entry &&
+        turn === entry.turn &&
+        !switchedOff.has(id) &&
+        !signal.aborted;
+      if (!ip) throw Error("Desktop changed");
+      if (!valid()) return {};
+      const { enabled, revision } = await request(
+        entry,
+        "freefall",
+        undefined,
+        signal,
+      );
+      if (!valid() || enabled !== true || !Number.isSafeInteger(revision))
+        return {};
+      const result = await request(
+        entry,
+        "events",
+        { source, text, revision },
+        signal,
+      );
+      if (!valid()) return {};
+      if (result.tool && Object.keys(result).length === 1) {
+        const current = await request(entry, "freefall", undefined, signal);
+        if (!valid() || !current.enabled || current.revision !== revision)
+          return {};
+        return { tool: result.tool, cancel: turn.signal };
+      }
       return result;
     },
     upgrade(id, req, server, valid) {
@@ -355,7 +421,10 @@ export function desktopPool(pods, image, connection, now = Date.now) {
       };
       return close;
     },
-    state: (id) => desired.get(id)?.state || "stopped",
+    state(id) {
+      const entry = desired.get(id);
+      return entry?.activate ? entry.state : "stopped";
+    },
   };
 }
 
@@ -374,10 +443,10 @@ export const desktopSockets = {
     upstream.onmessage = ({ data }) => {
       if (!valid()) return client.close(1008);
       if (typeof data === "string") {
-        if (data === "freefall off" || data === "freefall on")
-          entry.setFreefall(data === "freefall on");
+        if (/^freefall (off|on|unconfigured)$/.test(data))
+          entry.setFreefall(data !== "freefall off");
         if (
-          !/^freefall (on|off|unavailable|sent|unsupported|busy|error)$/.test(
+          !/^freefall (on|off|unconfigured|done|blocked|timeout|stopped|unsupported|busy|error)$/.test(
             data,
           ) &&
           !/^paste (sent|error|busy)$/.test(data)
@@ -401,8 +470,10 @@ export const desktopSockets = {
       !valid() ||
       typeof line !== "string" ||
       /[\r\n\0]/.test(line) ||
-      Buffer.byteLength(line) >
-        (line.startsWith("paste ") ? maxPasteBytes : 384) ||
+      (line.startsWith("freefall run ")
+        ? line.length > "freefall run ".length + 1000
+        : Buffer.byteLength(line) >
+          (line.startsWith("paste ") ? maxPasteBytes : 384)) ||
       upstream?.readyState !== 1 ||
       upstream.bufferedAmount > 65536
     )

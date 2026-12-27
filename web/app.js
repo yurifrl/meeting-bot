@@ -377,11 +377,13 @@ function renderMeetTools() {
   share.textContent = starting ? "Starting…" : "Share screen";
   stop.textContent = stopping ? "Stopping…" : "Stop sharing";
   leave.textContent = leaving ? "Leaving…" : "Leave Meet";
-  $("#meetPoem").hidden = freefall?.state !== "ready";
+  $("#meetTasks").hidden =
+    freefall?.state !== "ready" ||
+    desktopSwitch === "off" ||
+    desktopSwitch === "unconfigured";
   const message = [
     presentation?.error || (state === "sharing" && "Desktop visible in Meet"),
-    freefall?.message ||
-      (freefall?.state && "Meet chat · Freefall " + freefall.state),
+    freefall?.message,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -412,23 +414,24 @@ const toggle = $("#freefallToggle");
 const command = $("#freefallCommand");
 const result = $("#freefallResult");
 const run = $("#freefallRun");
-let desktopConnected = false;
+let desktopSwitch = "disconnected";
 function freefallState(state) {
-  const on = state === "on";
+  const ready = state === "on";
+  const enabled = ready || state === "unconfigured";
   // TailRemote reports the switch state after decoding its first frame.
-  desktopConnected = state !== "disconnected";
-  $("#freefall").hidden = !desktopConnected;
-  toggle.disabled = state === "unavailable";
-  toggle.textContent = "Freefall " + state;
-  toggle.setAttribute("aria-checked", String(on));
-  $("#freefallControls").hidden = !on;
-  $("#feed").toggleAttribute("data-freefall", on);
-  run.disabled = !on;
-  command.disabled = !on;
-  if (!on) command.value = "";
+  desktopSwitch = state;
+  $("#freefall").hidden = state === "disconnected";
+  toggle.disabled = false;
+  toggle.textContent = enabled ? "Freefall on" : "Freefall off";
+  toggle.setAttribute("aria-checked", String(enabled));
+  $("#freefallControls").hidden = !enabled;
+  $("#freefallPrivacy").hidden = !ready;
+  $("#feed").toggleAttribute("data-freefall", ready);
+  run.disabled = command.disabled = !ready;
+  if (!enabled) command.value = "";
   result.textContent =
-    on && m.googleMeet
-      ? "Use Review in Freefall on a short Meet transcript line, then edit it here."
+    state === "unconfigured"
+      ? "Freefall needs a vision model and API key. You can still control the desktop manually."
       : "";
 }
 function requestFreefall(request) {
@@ -444,7 +447,7 @@ $("#freefall").onsubmit = (event) => {
   event.preventDefault();
   if (run.disabled || !command.value.trim()) return;
   run.disabled = command.disabled = true;
-  result.textContent = "Sending…";
+  result.textContent = "Freefall is working on the desktop…";
   requestFreefall("run " + command.value.trim());
 };
 window.addEventListener("message", (event) => {
@@ -455,18 +458,20 @@ window.addEventListener("message", (event) => {
   )
     return;
   const status = event.data?.freefall;
-  if (["on", "off", "unavailable", "disconnected"].includes(status))
+  if (["on", "off", "unconfigured", "disconnected"].includes(status))
     return freefallState(status);
-  if ($("#freefallControls").hidden) return;
+  if (desktopSwitch !== "on" || !run.disabled) return;
   run.disabled = command.disabled = false;
-  if (status === "sent") command.value = "";
-  result.textContent = {
-    sent: "Sent to the desktop.",
-    unsupported:
-      "Unsupported command. Try “type Hello”, “scroll down” or “press enter”.",
-    busy: "Freefall is busy. Try again.",
-    error: "Freefall could not send this command.",
-  }[status];
+  if (status === "done") command.value = "";
+  result.textContent =
+    {
+      done: "Freefall completed the task.",
+      unsupported: "Enter a desktop task of up to 1,000 characters.",
+      busy: "Freefall is busy. Try again.",
+      blocked: "Freefall could not safely perform that task.",
+      timeout: "Freefall timed out. Check the desktop before trying again.",
+      stopped: "Freefall stopped the task.",
+    }[status] ?? "Freefall could not confirm completion. Check the desktop.";
 });
 $("#expandDesktop").onclick = () => desktop.requestFullscreen();
 $("#startDesktop").onclick = async () => {
@@ -518,7 +523,7 @@ function presence() {
     !document.hidden &&
     m.desktop &&
     m.desktop !== "stopped" &&
-    (!desktop.hasAttribute("src") || desktopConnected)
+    (!desktop.hasAttribute("src") || desktopSwitch !== "disconnected")
   )
     post("presence").catch(() => {});
 }
@@ -597,20 +602,10 @@ function render() {
   if (nameKey !== notes.revision) {
     nameKey = notes.revision;
     $("#notes").replaceChildren();
-    for (const t of notes.content.split("\n")) {
-      const p = el("p", ""),
-        match = t.match(/^(Decision|Decisão|Action|Ação):\s*/i);
-      if (match) {
-        const b = el("b", match[1] + "　");
-        if (/^a/i.test(t)) b.className = "action";
-        p.append(b);
-      }
-      p.append(t.slice(match?.[0].length || 0) || "");
-      $("#notes").append(p);
-    }
-    if (!notes.content)
-      $("#notes").textContent =
-        "Edit notes here or send /note in the meeting chat.";
+    if (notes.content)
+      for (const line of notes.content.split("\n"))
+        $("#notes").append(el("p", line));
+    else $("#notes").textContent = "No notes yet.";
   }
   if (!drag && docKey !== canvas.revision) {
     docKey = canvas.revision;
@@ -640,15 +635,14 @@ function render() {
         el("p", s.body),
       );
       // Both mixed audio and named Meet captions can populate the editor.
-      const phrase = s.body.trim().replace(/^free\s?fall[,.:!?]?\s+/i, "");
+      const phrase = s.body.trim();
       if (m.googleMeet && phrase && phrase.length <= command.maxLength) {
         const review = el("button", "Review in Freefall");
         review.className = "review";
         review.onclick = () => {
           if (command.disabled) return;
           command.value = phrase;
-          result.textContent =
-            "From Meet. Review the command before running it.";
+          result.textContent = "From Meet. Review the task before running it.";
           command.focus();
         };
         d.append(review);

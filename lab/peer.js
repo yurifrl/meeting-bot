@@ -6,27 +6,23 @@ const send = (o) => ws.send(JSON.stringify(o));
 const log = (t) =>
   ($("pre").textContent = (t + "\n" + $("pre").textContent).slice(0, 1600));
 onunhandledrejection = (e) => log(e.reason.message);
-let role, mic, secret, source, screen, contextTimer;
+let role, mic, secret, source, screen, contextTimer, board;
 const peers = new Map();
-const channels = new Map();
 const canvas = $("canvas");
-function attachData(name, dc) {
-  channels.set(name, dc);
+function attachBoard(dc) {
+  board = dc;
+  dc.binaryType = "arraybuffer";
   dc.onopen = () => {
-    log(name + " chat connected");
-    if (name === "desktop") $("#step").disabled = false;
+    if (board === dc && role === "caller") $("#step").disabled = false;
   };
   dc.onclose = () => {
-    if (name === "desktop" && channels.get(name) === dc)
-      $("#step").disabled = true;
+    if (board === dc) $("#step").disabled = true;
   };
-  dc.onmessage = (e) => {
-    log(name + " · " + e.data);
-    if (role === "scribe" && e.data !== "/step") {
-      if (e.data === "/ping") dc.send("pong");
-      else send({ chat: e.data });
-    }
-    if (role === "desktop" && e.data === "/step") send({ step: true });
+  dc.onmessage = ({ data }) => {
+    if (board !== dc) return;
+    if (role === "caller") log("DeskDive · " + data);
+    if (role === "desktop" && data instanceof ArrayBuffer && data.byteLength === 1)
+      send({ step: true });
   };
 }
 function receiveAudio(track) {
@@ -82,13 +78,17 @@ async function connect(name, offer) {
     if (track.kind === "video") $("video").srcObject = new MediaStream([track]);
     else receiveAudio(track);
   };
-  pc.ondatachannel = (e) => attachData(name, e.channel);
+  if (role === "desktop")
+    pc.ondatachannel = ({ channel }) => {
+      if (channel.label === "board-step") attachBoard(channel);
+    };
   if (!offer) {
-    attachData(name, pc.createDataChannel("chat"));
     if (mic) pc.addTrack(mic);
     else pc.addTransceiver("audio", { direction: "sendonly" });
-    if (name === "desktop")
+    if (name === "desktop") {
+      attachBoard(pc.createDataChannel("board-step"));
       pc.addTransceiver("video", { direction: "recvonly" });
+    }
   } else {
     await pc.setRemoteDescription(offer);
     if (role === "desktop") {
@@ -120,8 +120,6 @@ ws.onmessage = async (e) => {
     }
     if (role === "desktop") canvas.hidden = false;
   }
-  if (msg.reply && channels.get("caller")?.readyState === "open")
-    channels.get("caller").send(msg.reply);
   if (msg.leave) {
     peers.get(msg.leave)?.close();
     peers.delete(msg.leave);
@@ -142,8 +140,7 @@ ws.onmessage = async (e) => {
       500,
     );
   }
-  if (msg.result)
-    channels.get("caller")?.send("DeskDive · " + msg.result.status);
+  if (msg.result && board?.readyState === "open") board.send(msg.result.status);
 };
 ws.onclose = () => {
   $("#status").textContent = "Room closed";
@@ -174,19 +171,9 @@ async function publish(track) {
       .find((t) => t.receiver.track.kind === "audio")
       .sender.replaceTrack(track);
 }
-function chat(text) {
-  if (![...channels.values()].some((ch) => ch.readyState === "open"))
-    return log("No connected peers");
-  for (const ch of channels.values())
-    if (ch.readyState === "open") ch.send(text);
-  log("You · " + text);
-}
-$("form").onsubmit = (e) => {
-  e.preventDefault();
-  chat($("#chat").value);
-  $("#chat").value = "";
+$("#step").onclick = () => {
+  if (board?.readyState === "open") board.send(new Uint8Array(1));
 };
-$("#step").onclick = () => chat("/step");
 
 window.diagnostics = async () => {
   const stats = [];

@@ -1,6 +1,7 @@
 // The private pod endpoint accepts only Folio's per-pod bearer key.
 // The browser never receives the key or an address inside the cluster.
 import { timingSafeEqual } from "node:crypto";
+import { readdir, writeFile } from "node:fs/promises";
 
 const key = process.env.FOLIO_DESKTOP_KEY;
 if (!key) throw Error("Missing desktop key");
@@ -8,7 +9,8 @@ const expected = Buffer.from("Bearer " + key);
 delete process.env.FOLIO_DESKTOP_KEY;
 
 const python = "/usr/local/lib/freefall/python/bin/python3";
-const provider = process.env.FREEFALL_PROVIDER || "";
+const provider = process.env.FREEFALL_PROVIDER?.trim() || "";
+delete process.env.FREEFALL_PROVIDER;
 const vendor = provider.split(":")[0];
 const keys = {
   openai: "OPENAI_API_KEY",
@@ -16,10 +18,12 @@ const keys = {
   gemini: "GEMINI_API_KEY",
   anthropic: "ANTHROPIC_API_KEY",
 };
-const modelKey = process.env.FREEFALL_API_KEY;
+const modelKey = process.env.FREEFALL_API_KEY?.trim();
 delete process.env.FREEFALL_API_KEY;
 const configured =
-  !!modelKey && Object.hasOwn(keys, vendor) && provider.includes(":");
+  !!modelKey &&
+  Object.hasOwn(keys, vendor) &&
+  !!provider.slice(vendor.length + 1).trim();
 
 function authorized(req) {
   const value = Buffer.from(req.headers.get("authorization") || "");
@@ -60,30 +64,75 @@ function stop(proc) {
   proc.exited.then(() => clearTimeout(timer));
 }
 
-// A single desktop owns the switch, including across viewer reconnects.
-// Pass the private command through stdin, never a shell or process arguments.
-async function translate(phrase) {
-  const child = Bun.spawn([python, "-IsB", "/opt/folio/actions.py"], {
-    stdin: Buffer.from(phrase),
-    stdout: "pipe",
-    stderr: "ignore",
-    timeout: 3000,
-  });
-  const input = await new Response(child.stdout).text();
-  if ((await child.exited) !== 0) throw Error("Freefall failed");
-  return input;
+// The two containers share only this private runtime directory. Sway creates
+// both sockets after boot.sh sees the activation file.
+const external = process.argv[2] === "--external";
+let display = "stopped";
+let activation;
+async function startDisplay() {
+  if (external) {
+    const runtime = process.env.XDG_RUNTIME_DIR;
+    await writeFile(runtime + "/activate", "", { mode: 0o600, flag: "wx" });
+    const deadline = Date.now() + 30000;
+    for (;;) {
+      const sockets = (await readdir(runtime, { withFileTypes: true })).filter(
+        (entry) => entry.isSocket(),
+      );
+      const ipc = sockets.find((entry) =>
+        /^sway-ipc\..+\.sock$/.test(entry.name),
+      );
+      const wayland = sockets.find((entry) => /^wayland-\d+$/.test(entry.name));
+      if (ipc && wayland) {
+        process.env.SWAYSOCK = runtime + "/" + ipc.name;
+        process.env.WAYLAND_DISPLAY = wayland.name;
+        break;
+      }
+      if (Date.now() >= deadline) throw Error("Display startup timed out");
+      await Bun.sleep(200);
+    }
+  }
+  // Pod readiness only means the gateway is listening. A viewer needs a real
+  // keyframe from this compositor before it can open the stream.
+  const probe = start();
+  const timeout = setTimeout(() => probe.kill(), 15000);
+  try {
+    for await (const packet of frames(probe)) {
+      if (packet[0] === 1) break;
+    }
+  } finally {
+    clearTimeout(timeout);
+    stop(probe);
+    await probe.exited;
+  }
+  console.log("TailRemote capture ready");
 }
 
-let agent = "unavailable";
-try {
-  if ((await translate("scroll down")) === "wheel 0 360\n")
-    agent = process.env.FOLIO_FREEFALL_OFF === "1" ? "off" : "on";
-} catch {
-  console.error("Freefall unavailable");
+function activate() {
+  if (!activation) {
+    display = "starting";
+    activation = startDisplay().then(
+      () => {
+        display = "ready";
+      },
+      () => {
+        display = "error";
+      },
+    );
+  }
+  return activation;
 }
+
+// A single desktop owns the switch, including across viewer reconnects.
+let enabled = process.env.FOLIO_FREEFALL_OFF !== "1";
 let revision = 0;
+let epoch = new AbortController();
 let busy = false;
+let manualInput = 0;
 let taskController;
+function switchStatus() {
+  return "freefall " + (enabled ? (configured ? "on" : "unconfigured") : "off");
+}
+
 // Only a fixed shortcut reaches TailRemote. Clipboard contents, including
 // line breaks, are never parsed as input commands or process arguments.
 async function paste(ws, payload) {
@@ -113,80 +162,144 @@ async function paste(ws, payload) {
 }
 
 async function freefall(ws, request) {
-  if (agent === "unavailable" || request === "status")
-    return ws.sendText("freefall " + agent);
+  if (request === "status") return ws.sendText(switchStatus());
   if (request === "on" || request === "off") {
-    if (agent !== request) {
-      agent = request;
+    if (enabled !== (request === "on")) {
+      enabled = request === "on";
       revision++;
+      epoch.abort();
+      epoch = new AbortController();
       taskController?.abort();
-      ws.publish("freefall", "freefall " + agent);
+      ws.publish("freefall", switchStatus());
     }
-    return ws.sendText("freefall " + agent);
+    return ws.sendText(switchStatus());
   }
-  if (agent !== "on") return ws.sendText("freefall off");
-  if (!request.startsWith("run ")) return ws.sendText("freefall unsupported");
+  if (!enabled) return ws.sendText(switchStatus());
+  const task = request.slice(4);
+  if (!request.startsWith("run ") || !validTask(task))
+    return ws.sendText("freefall unsupported");
   if (busy) return ws.sendText("freefall busy");
   const version = revision;
-  busy = true;
+  const result = await runTask(task, ws.data.viewer.signal).catch(() => ({
+    status: "error",
+  }));
+  if (version === revision && ws.readyState === 1)
+    ws.sendText("freefall " + result.status);
+}
+
+function validTask(task) {
+  return (
+    typeof task === "string" &&
+    task.trim() &&
+    task.length <= 1000 &&
+    !task.includes("\0")
+  );
+}
+
+// Pass text on stdin. Neither child can return arbitrary text to the Listener.
+async function invoke(script, input, env, signal, timeout) {
+  signal.throwIfAborted();
+  const child = Bun.spawn([python, "-EB", "/opt/folio/" + script], {
+    env,
+    stdin: new Blob([JSON.stringify(input)]),
+    stdout: "pipe",
+    stderr: "ignore",
+    timeout,
+    signal,
+  });
+  const [code, output] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+  ]);
+  signal.throwIfAborted();
+  if (code !== 0) throw Error("Freefall failed");
+  const result = JSON.parse(output);
+  if (!result || typeof result !== "object" || Array.isArray(result))
+    throw Error("Invalid Freefall response");
+  return result;
+}
+
+// Classify fresh events independently of any in-flight desktop task. A leave
+// or stop request must be able to reach the Listener while the task runs.
+let classifying = 0;
+async function deliver(req) {
+  if (
+    req.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !==
+    "application/json"
+  )
+    return new Response(null, { status: 415 });
+  const data = await req.json().catch(() => null);
+  if (
+    !Number.isSafeInteger(data?.revision) ||
+    !["chat", "speech"].includes(data.source) ||
+    typeof data.text !== "string" ||
+    !data.text.trim() ||
+    data.text.includes("\0") ||
+    Object.keys(data).length !== 3
+  )
+    return new Response(null, { status: 400 });
+  const stale = () =>
+    !enabled || req.signal.aborted || data.revision !== revision;
+  if (stale()) return new Response(null, { status: 409 });
+  const signal = AbortSignal.any([req.signal, epoch.signal]);
+  const occupied = busy;
+  const inputAtStart = manualInput;
   try {
-    const lines = await translate(request.slice(4));
-    if (version !== revision || ws.readyState !== 1) return;
-    if (!lines) return ws.sendText("freefall unsupported");
-    const { proc } = ws.data;
-    if (proc.exitCode !== null) return ws.close(1011);
-    proc.stdin.write(lines);
-    await proc.stdin.flush();
-    ws.sendText("freefall sent");
+    if (classifying >= 2) return Response.json({ status: "busy", actions: 0 });
+    classifying++;
+    const result = await invoke(
+      "intake.py",
+      { source: data.source, text: data.text },
+      configured
+        ? { FREEFALL_PROVIDER: provider, FREEFALL_API_KEY: modelKey }
+        : {},
+      signal,
+      15000,
+    ).finally(() => classifying--);
+    if (stale()) return new Response(null, { status: 409 });
+    const size = Object.keys(result).length;
+    if (!size) return Response.json({});
+    if (size !== 1) throw Error("Invalid decision");
+    if (["off", "error", "unconfigured"].includes(result.status))
+      return Response.json({ status: result.status });
+    if (!configured) return Response.json({ status: "unconfigured" });
+    if (
+      ["leave", "start_desktop", "stop_sharing", "share_screen"].includes(
+        result.tool,
+      )
+    )
+      return Response.json({ tool: result.tool });
+    if (!validTask(result.task)) throw Error("Invalid task");
+    if (occupied || busy) return Response.json({ status: "busy", actions: 0 });
+    // A delayed decision must not take control back after a manual edit.
+    if (inputAtStart !== manualInput)
+      return Response.json({ status: "stopped", actions: 0 });
+    const outcome = await runTask(result.task, signal);
+    if (stale()) return new Response(null, { status: 409 });
+    return Response.json(outcome);
   } catch {
-    ws.sendText("freefall error");
-  } finally {
-    busy = false;
+    if (stale()) return new Response(null, { status: 409 });
+    return Response.json({ status: "error" });
   }
 }
 
-// Each admitted request drives the local Sway display, even without a viewer.
-// The key exists only in the gateway container and the one Freefall process.
-async function deliver(req) {
-  if (req.method === "GET")
-    return Response.json(
-      { enabled: agent === "on", revision, configured },
-      { headers: { "Cache-Control": "no-store" } },
-    );
-  if (req.method !== "POST") return new Response(null, { status: 405 });
-  const data = await req.json().catch(() => null);
-  const task = data?.task;
-  if (
-    !Number.isSafeInteger(data?.revision) ||
-    typeof task !== "string" ||
-    !task.trim() ||
-    task.length > 1000 ||
-    task.includes("\0")
-  )
-    return new Response(null, { status: 400 });
-  if (agent !== "on" || busy || data.revision !== revision)
-    return new Response(null, { status: 409 });
+async function runTask(task, source) {
+  if (!configured) return { status: "unconfigured", actions: 0 };
   busy = true;
   taskController = new AbortController();
-  const signal = AbortSignal.any([req.signal, taskController.signal]);
+  const signal = AbortSignal.any([source, taskController.signal]);
   try {
     signal.throwIfAborted();
-    const child = Bun.spawn([python, "-EB", "/opt/folio/agent.py"], {
-      env: {
-        ...process.env,
-        FREEFALL_PROVIDER: configured ? provider : "",
-        ...(configured ? { [keys[vendor]]: modelKey } : {}),
-      },
-      stdin: new Blob([JSON.stringify(task)]),
-      stdout: "pipe",
-      stderr: "ignore",
-      timeout: 120000,
+    await activate();
+    if (display !== "ready") throw Error("Display unavailable");
+    const result = await invoke(
+      "agent.py",
+      task,
+      { ...process.env, FREEFALL_PROVIDER: provider, [keys[vendor]]: modelKey },
       signal,
-    });
-    const result = await new Response(child.stdout).json();
+      120000,
+    );
     if (
-      (await child.exited) !== 0 ||
-      signal.aborted ||
       ![
         "done",
         "error",
@@ -196,32 +309,24 @@ async function deliver(req) {
         "unconfigured",
       ].includes(result.status) ||
       !Number.isSafeInteger(result.actions) ||
-      result.actions < 0
+      result.actions < 0 ||
+      (result.status === "done" && result.actions === 0)
     )
       throw Error("Desktop task failed");
-    return Response.json({ status: result.status, actions: result.actions });
+    return { status: result.status, actions: result.actions };
   } catch {
-    return new Response(null, { status: 503 });
+    if (signal.aborted) return { status: "stopped", actions: 0 };
+    throw Error("Desktop task failed");
   } finally {
     taskController = null;
     busy = false;
   }
 }
 
-// Do not pass Kubernetes readiness until the actual compositor and encoder
-// have produced a keyframe, even on a machine without a GPU.
-const probe = start();
-const timeout = setTimeout(() => probe.kill(), 15000);
-try {
-  for await (const packet of frames(probe)) {
-    if (packet[0] === 1) break;
-  }
-} finally {
-  clearTimeout(timeout);
-  stop(probe);
+if (!external) {
+  await activate();
+  if (display !== "ready") throw Error("Desktop unavailable");
 }
-await probe.exited;
-console.log("TailRemote capture ready");
 
 Bun.serve({
   port: 8080,
@@ -231,10 +336,23 @@ Bun.serve({
     if (!authorized(req)) return new Response(null, { status: 403 });
     const path = new URL(req.url).pathname;
     if (path === "/freefall") {
-      server.timeout(req, 125);
+      if (req.method !== "GET") return new Response(null, { status: 405 });
+      return Response.json(
+        { enabled, revision, configured, display },
+        { headers: { "Cache-Control": "no-store" } },
+      );
+    }
+    if (path === "/display" || path === "/events") {
+      if (req.method !== "POST") return new Response(null, { status: 405 });
+      if (path === "/display") {
+        void activate();
+        return Response.json({ display });
+      }
+      server.timeout(req, 190);
       return deliver(req);
     }
     if (path !== "/stream") return new Response(null, { status: 403 });
+    if (display !== "ready") return new Response(null, { status: 409 });
     if (server.pendingWebSockets >= 2)
       return new Response(null, { status: 429 });
     if (!server.upgrade(req, { data: {} }))
@@ -246,6 +364,7 @@ Bun.serve({
     backpressureLimit: 4194304,
     closeOnBackpressureLimit: true,
     async open(ws) {
+      ws.data.viewer = new AbortController();
       const proc = (ws.data.proc = start());
       ws.subscribe("freefall");
       try {
@@ -262,16 +381,20 @@ Bun.serve({
       if (typeof line !== "string" || /[\r\n\0]/.test(line))
         return ws.close(1008);
       // Direct input from an admin takes control away from the agent.
-      if (/^(button |key 1 |wheel |text |paste )/.test(line))
+      if (/^(button |key 1 |wheel |text |paste )/.test(line)) {
+        manualInput++;
         taskController?.abort();
+      }
       if (line.startsWith("paste ")) return paste(ws, line.slice(6));
-      if (Buffer.byteLength(line) > 384) return ws.close(1008);
+      if (!line.startsWith("freefall run ") && Buffer.byteLength(line) > 384)
+        return ws.close(1008);
       if (line.startsWith("freefall ")) return freefall(ws, line.slice(9));
       const input = ws.data.proc.stdin;
       input.write(line + "\n");
       input.flush();
     },
     close(ws) {
+      ws.data.viewer.abort();
       stop(ws.data.proc);
     },
   },

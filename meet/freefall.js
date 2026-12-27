@@ -1,58 +1,58 @@
-// The Listener forwards one addressed request. Only the desktop runs Freefall.
-export function freefallAgent(run, enabled = () => true) {
+// Deliver events verbatim. Only the meeting desktop decides what they mean.
+export function desktopBridge(enabled, send, callTool) {
   const session = new AbortController();
   const { signal } = session;
   let status = { state: "ready" };
-  let last = 0;
+  let sequence = 0;
+  let latestTool = 0;
+  let latestStatus = 0;
+  let pending = 0;
+  function report(seq, state, message) {
+    if (seq < latestStatus || signal.aborted) return;
+    latestStatus = seq;
+    status = { state, message };
+  }
   return {
     get status() {
-      if (!enabled())
-        return { state: "off", message: "Freefall is switched off" };
-      return status;
+      return enabled()
+        ? status
+        : { state: "off", message: "Freefall is switched off" };
     },
-    async ask(request) {
-      if (
-        !enabled() ||
-        signal.aborted ||
-        status.state === "working" ||
-        Date.now() - last < 5000 ||
-        typeof request !== "string" ||
-        !request.trim() ||
-        request.includes("\0") ||
-        request.length > 1000
-      )
-        return;
-      last = Date.now();
-      status = { state: "working", message: "Freefall is using the desktop…" };
+    async forward(source, text) {
+      if (signal.aborted || !enabled()) return;
+      const seq = ++sequence;
+      if (pending >= 32)
+        return report(seq, "error", "Desktop event queue full.");
+      // Stop and leave must reach the gateway even during a long task.
+      pending++;
       try {
-        const result = await run(request, signal);
-        signal.throwIfAborted();
-        if (!enabled() || !result) return;
-        if (result.status === "unconfigured") {
-          status = {
-            state: "local",
-            message: "No model key. You can still use @Folio open a browser.",
-          };
-        } else if (result.status === "done" && result.actions > 0) {
-          status = {
-            state: "ready",
-            message: "Freefall finished the desktop task",
-          };
-        } else {
-          status = {
-            state: "error",
-            message:
-              "Freefall could not confirm completion. Check the desktop.",
-          };
+        const reply = await send(source, text, signal);
+        if (signal.aborted || !enabled() || reply.cancel?.aborted) return;
+        if (reply.tool && !reply.status && !reply.task && seq > latestTool) {
+          latestTool = seq;
+          if (!(await callTool(reply.tool, reply.cancel)) && seq === latestTool)
+            report(seq, "error", "Could not confirm the meeting action.");
+        } else if (reply.status === "unconfigured") {
+          report(
+            seq,
+            "unconfigured",
+            "Freefall needs a vision model and API key.",
+          );
+        } else if (reply.status === "done" && reply.actions > 0) {
+          report(seq, "ready", "Freefall finished the desktop task");
+        } else if (reply.status === "busy") {
+          report(seq, "busy", "Freefall is busy. The new request did not run.");
+        } else if (reply.status || reply.task) {
+          report(
+            seq,
+            "error",
+            "Freefall could not confirm completion. Check the desktop.",
+          );
         }
       } catch {
-        if (!signal.aborted)
-          status = {
-            state: "error",
-            message: "Freefall could not reach the desktop agent.",
-          };
+        report(seq, "error", "Could not reach the meeting desktop.");
       } finally {
-        if (status.state === "working") status = { state: "ready" };
+        pending--;
       }
     },
     close() {

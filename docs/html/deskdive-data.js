@@ -35,11 +35,11 @@ window.DATA.deskdive = {
     description: "Folio stores the meeting in Postgres. Its Meet session feeds Whisper. A private Sway pod streams H.264 to the admin through Folio, with keyboard and pointer input returning on the same socket.",
     proof: "<strong>Current boundary</strong> · The admin sees and controls the desktop. Participants in Google Meet receive no desktop stream.",
     footer: "Kubernetes desktop target · Counts assume linked meetings. A title alone creates a desktop with no Meet session.",
-    labels: { listen: "FOLIO SERVER  /  BUN", speech: "SPEECH DEPLOYMENT", worker: "WORKSPACE DEPLOYMENT" },
+    labels: { listen: "FOLIO SERVER  /  BUN", speech: "SPEECH DEPLOYMENT", documents: "FOLIO WEB APP" },
     nodes: [
       ["pg", 412, 28, 345, 92, "db", "Folio API + PostgreSQL", "Meeting, link, notes and canvas", "ink", "join"],
       ["listen", 412, 186, 345, 124, "wave", "Meet session", "agent-browser · one Chrome per call", "blue", "speech"],
-      ["worker", 412, 360, 345, 124, "db", "Workspace worker", "Apply commands to notes and canvas", "ink", "workspace"],
+      ["documents", 412, 360, 345, 124, "web", "Notes and canvas", "Save manual edits through Folio", "ink", "workspace"],
     ],
     participants: ["Google Meet", "Listener", "One linked room", "Mixed remote audio", "No presenter", "Admin sees the desktop"],
     edges: [
@@ -50,7 +50,7 @@ window.DATA.deskdive = {
     mobile: [
       ["meet", "blue", "Google Meet · one listener", "Folio runs one headless Chrome session for each linked meeting. A desktop-only workspace skips this step."],
       ["listen", "blue", "Meet session", "The Bun server captures incoming WebRTC audio from the isolated browser."],
-      ["worker", "ink", "Workspace worker", "Read transcript segments from Postgres and apply matching commands to the saved notes and canvas."],
+      ["documents", "ink", "Notes and canvas", "Edit notes or move a block on the meeting page. Folio checks the revision before saving."],
     ],
     flows: {
       overview: {
@@ -76,13 +76,13 @@ window.DATA.deskdive = {
         ],
       },
       workspace: {
-        name: "Workspace", color: "ink", nodes: "pg worker web listen", edges: "docs save create",
-        path: ["Saved segment", "Claim event once", "Apply matching actions", "Revise notes or canvas"],
+        name: "Workspace", color: "ink", nodes: "pg documents web", edges: "docs create",
+        path: ["Edit notes or canvas", "Check revision", "Save document"],
         title: "The saved canvas lives in PostgreSQL",
         summary: "The meeting page, the video canvas and the temporary file in Mousepad serve different purposes. Desktop pixels do not update Folio documents.",
         facts: [
-          ["Workspace worker", "The worker claims unprocessed segments in a transaction and runs the command rules from <code>tools.js</code>."],
-          ["Document writes", "A matching command updates the document and its revision. The web app also saves edits through Folio with a revision check."],
+          ["Manual edits", "Use Edit notes or add and move blocks on the meeting page. Transcript entries are stored separately."],
+          ["Document writes", "Folio checks the document revision in PostgreSQL. A successful save advances the revision. A stale edit returns HTTP 409."],
           ["Desktop viewer", "WebCodecs draws the live desktop into an HTML canvas. Closing the desktop discards its local files while the meeting documents remain."],
         ],
       },
@@ -207,7 +207,7 @@ window.DATA.deskdive = {
       facts: [
         ["Capture", "The page taps remote tracks. One mix means one Google Meet label. Speaker identity cannot be inferred from that label."],
         ["Transcribe", "The HTTP speech service returns timed text. The separate transcriber handles upload and local stream paths. Measure queue delay before scaling concurrent calls."],
-        ["Persist", "Folio appends transcript events in PostgreSQL. Workspace rules read the text. Raw audio passes through memory during recognition."],
+        ["Persist", "Folio appends transcript events in PostgreSQL. Raw audio passes through memory during recognition."],
       ],
     },
     desktop: {
@@ -235,7 +235,7 @@ window.DATA.deskdive = {
     ["Implementation map", `<div class="compare">
       <section><h3>Call and workspace</h3>
         <p><code>server.js</code> and <code>db.js</code> create the meeting. <code>runtime.js</code> and <code>meet/session.js</code> own the linked call.</p>
-        <p><code>meet/capture.js</code> captures incoming audio. <code>media.js</code>, <code>stream.js</code> and <code>speech.py</code> produce transcript segments. <code>worker.js</code> runs workspace rules.</p></section>
+        <p><code>meet/capture.js</code> captures incoming audio. <code>media.js</code>, <code>stream.js</code> and <code>speech.py</code> produce transcript segments. <code>worker.js</code> handles recording uploads and local audio streams.</p></section>
       <section><h3>Linux desktop</h3>
         <p><code>desktops.js</code> manages pods and proxies the viewer. <code>charts/meeting/templates/desktops.yaml</code> defines access and quota.</p>
         <p><code>desktop/sway.conf</code>, <code>desktop/stream.c</code> and <code>desktop/gateway.js</code> provide capture and input. <code>web/app.js</code> embeds <code>web/desktop.js</code>.</p></section></div>

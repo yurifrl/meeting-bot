@@ -98,11 +98,6 @@
       await new Promise((resolve) => setTimeout(resolve, 100));
     source.start(ctx.currentTime + 0.7);
   }
-  const messages = {
-    share: "@Folio share screen",
-    stop: "@Folio stop sharing",
-    leave: "@Folio leave",
-  };
   chat.onclick = () => {
     chat.ariaExpanded = "true";
     panel.hidden = false;
@@ -113,7 +108,13 @@
         await (await fetch("/phase", { cache: "no-store" })).text()
       ).trim();
       if (!action || phase === action) return;
-      if (action === "leave" && !stopped) return;
+      if (action === "confirm") {
+        if (stopped) {
+          clearInterval(poll);
+          await fetch("/stopped", { method: "POST" });
+        }
+        return;
+      }
       phase = action;
       if (action === "rtc") return incomingTrack();
       if (action === "caption") {
@@ -127,11 +128,10 @@
         }, 6500);
         return;
       }
-      if (!Object.hasOwn(messages, action)) return;
-      if (action === "leave") clearInterval(poll);
+      if (action !== "request") return;
       const row = panel.firstElementChild.cloneNode(true);
       row.dataset.messageId = action;
-      row.firstElementChild.textContent = messages[action];
+      row.firstElementChild.textContent = "@Folio open a browser";
       panel.append(row);
     }, 500);
   };

@@ -47,7 +47,7 @@ test("private page, socket and logout require the correct admin origin and sessi
   expect(session.valid()).toBe(false);
 });
 
-function setup() {
+function setup(request = async () => ({ display: "ready" })) {
   let clock = 0;
   const pods = new Map();
   const call = { active: true, admitted: true, otherParticipants: true };
@@ -64,6 +64,7 @@ function setup() {
     "test-image",
     () => call,
     () => clock,
+    request || undefined,
   );
   return {
     pool,
@@ -319,6 +320,11 @@ test("presenter receives only video and shares the two admin slots", async () =>
     upstream.onmessage({ data: frame });
     for (const data of [
       "freefall off",
+      "freefall unconfigured",
+      "freefall done",
+      "freefall timeout",
+      "freefall stopped",
+      "freefall blocked",
       "paste sent",
       "paste busy",
       "paste error",
@@ -389,18 +395,22 @@ test("a stopped or expired meeting ends only its own presentation", async () => 
   }
 });
 
-test("only admin paste allows a larger single-line message, counted in bytes", () => {
+test("admin tasks allow 1000 characters, clipboard and raw controls have separate byte limits", () => {
   const upstream = { readyState: 1, bufferedAmount: 0, send: mock() };
   const client = { data: { valid: () => true, upstream }, close: mock() };
   const paste = "paste " + JSON.stringify("é".repeat(8188));
   expect(Buffer.byteLength(paste)).toBe(desktopSockets.maxPayloadLength);
   desktopSockets.message(client, paste);
   expect(upstream.send).toHaveBeenCalledWith(paste);
+  const task = "freefall run " + "é".repeat(1000);
+  desktopSockets.message(client, task);
+  expect(upstream.send).toHaveBeenCalledWith(task);
   expect(client.close).not.toHaveBeenCalled();
   for (const data of [
     paste + " ",
     "text " + "é".repeat(190),
-    "freefall run " + "x".repeat(372),
+    "freefall run " + "x".repeat(1001),
+    "freefall run x\nkey 1 2 KeyS",
     'paste "bad\nline"',
     "paste \0",
     "paste \r",
@@ -410,7 +420,7 @@ test("only admin paste allows a larger single-line message, counted in bytes", (
     expect(client.close).toHaveBeenCalledWith(1008);
     client.close.mockClear();
   }
-  expect(upstream.send).toHaveBeenCalledTimes(1);
+  expect(upstream.send).toHaveBeenCalledTimes(2);
 });
 
 test("readiness and admin access fail closed on API loss", async () => {
@@ -428,6 +438,8 @@ test("readiness and admin access fail closed on API loss", async () => {
     },
     "desktop-image",
     () => null,
+    Date.now,
+    async () => ({ display: "ready" }),
   );
   await pool.start(id, false);
   pod.status = {
@@ -442,8 +454,80 @@ test("readiness and admin access fail closed on API loss", async () => {
   expect(pool.upgrade(id, {}, {}, () => true).status).toBe(403);
 });
 
-test("Freefall requests stay bound to one private pod and its switch revision", async () => {
-  const { pool, pods, call, advance } = setup();
+test("new events reach a private dormant pod without starting a GUI", async () => {
+  const { pool, pods } = setup(async (_, path) =>
+    path === "freefall"
+      ? { display: "stopped", revision: 1, enabled: true }
+      : {},
+  );
+  const signal = new AbortController().signal;
+  const request = pool.forward(
+    id,
+    "speech",
+    "please keep this literal",
+    signal,
+  );
+  await pool.reconcile();
+  const pod = pods.get("folio-" + id);
+  expect(pods.size).toBe(1);
+  expect(pool.state(id)).toBe("stopped");
+  pod.status = {
+    podIP: "10.244.0.21",
+    conditions: [{ type: "Ready", status: "True" }],
+  };
+  await pool.reconcile();
+  expect(await request).toEqual({});
+});
+
+test("authenticated gateway gets only raw text, source, and current revision", async () => {
+  const { pool, pods } = setup(null);
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation(
+    async (url, options) =>
+      Response.json(
+        options.method === "GET"
+          ? { enabled: true, display: "stopped", revision: 3 }
+          : { status: "done", actions: 3 },
+      ),
+  );
+  try {
+    const event = pool.forward(
+      id,
+      "chat",
+      "@Folio all words",
+      new AbortController().signal,
+    );
+    await pool.reconcile();
+    const pod = pods.get("folio-" + id);
+    pod.status = {
+      podIP: "10.244.0.21",
+      conditions: [{ type: "Ready", status: "True" }],
+    };
+    await pool.reconcile();
+    expect(await event).toEqual({ status: "done", actions: 3 });
+    const [url, options] = fetcher.mock.calls.at(-1);
+    expect(url).toBe("http://10.244.0.21:8080/events");
+    expect(options.redirect).toBe("error");
+    expect(options.headers.Authorization).toBe(
+      "Bearer " + pod.spec.containers[0].env[0].value,
+    );
+    expect(JSON.parse(options.body)).toEqual({
+      source: "chat",
+      text: "@Folio all words",
+      revision: 3,
+    });
+  } finally {
+    fetcher.mockRestore();
+  }
+});
+
+test("off then on invalidates delayed and in-flight tool calls", async () => {
+  const event = Promise.withResolvers();
+  const request = mock(async (_, path) =>
+    path === "events"
+      ? event.promise
+      : { enabled: true, display: "ready", revision: 3 },
+  );
+  const { pool, pods } = setup(request);
   await pool.start(id, true);
   const pod = pods.get("folio-" + id);
   pod.status = {
@@ -451,62 +535,31 @@ test("Freefall requests stay bound to one private pod and its switch revision", 
     conditions: [{ type: "Ready", status: "True" }],
   };
   await pool.reconcile();
-  const fetcher = spyOn(globalThis, "fetch").mockImplementation(
-    async (_, options) =>
-      Response.json(
-        options.method === "GET"
-          ? { enabled: true, revision: 3, configured: true }
-          : { status: "done", actions: 3 },
-      ),
-  );
-  try {
-    const signal = new AbortController().signal;
-    await expect(pool.freefall("other", "test", signal)).rejects.toThrow(
-      "Desktop changed",
-    );
-    expect(await pool.freefall(id, "open a browser", signal)).toEqual({
-      status: "done",
-      actions: 3,
-    });
-    const [url, options] = fetcher.mock.calls.at(-1);
-    expect(url).toBe("http://10.244.0.21:8080/freefall");
-    expect(options.redirect).toBe("error");
-    expect(options.headers.Authorization).toBe(
-      "Bearer " + pod.spec.containers[0].env[0].value,
-    );
-    expect(JSON.parse(options.body)).toEqual({
-      revision: 3,
-      task: "open a browser",
-    });
-    let client;
-    pool.upgrade(
-      id,
-      {},
-      {
-        upgrade(_, c) {
-          client = c;
-          return true;
-        },
+  let client;
+  pool.upgrade(
+    id,
+    {},
+    {
+      upgrade(_, c) {
+        client = c;
+        return true;
       },
-      () => true,
-    );
-    client.data.upstream = { readyState: 1, bufferedAmount: 0, send: mock() };
-    desktopSockets.message(client, "freefall off");
-    expect(pool.freefallEnabled(id)).toBe(false);
-    call.otherParticipants = false;
-    await pool.reconcile();
-    advance(92000);
-    await pool.reconcile();
-    await pool.start(id, true);
-    expect(pods.get("folio-" + id).spec.containers[0].env).toContainEqual({
-      name: "FOLIO_FREEFALL_OFF",
-      value: "1",
-    });
-    await expect(pool.freefall(id, "stale", signal)).rejects.toThrow(
-      "Desktop changed",
-    );
-    expect(fetcher).toHaveBeenCalledTimes(2);
-  } finally {
-    fetcher.mockRestore();
-  }
+    },
+    () => true,
+  );
+  const prior = pool.forward(id, "chat", "a", new AbortController().signal);
+  await Promise.resolve();
+  client.data.entry.setFreefall(false);
+  client.data.entry.setFreefall(true);
+  event.resolve({ tool: "share_screen" });
+  expect(await prior).toEqual({});
+  const { cancel } = await pool.forward(
+    id,
+    "chat",
+    "b",
+    new AbortController().signal,
+  );
+  expect(cancel.aborted).toBe(false);
+  client.data.entry.setFreefall(false);
+  expect(cancel.aborted).toBe(true);
 });
