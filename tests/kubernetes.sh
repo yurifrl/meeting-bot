@@ -189,7 +189,7 @@ kubectl -n folio-desktops exec "$pod" -c gateway -- sh -ec \
   jq -e '.. | objects | select(.app_id? == "netsurf-gtk" and .focused) | .app_id'
 echo "Freefall focused the browser on a new addressed chat command with admin closed"
 open_admin
-agent-browser set viewport 1440x1040
+agent-browser set viewport 1440 1040
 agent-browser wait --fn 'document.querySelector("#desktop")?.contentDocument?.querySelector("canvas[data-live]") && /browser/i.test(document.querySelector("#feed").innerText)' --timeout 45000
 agent-browser screenshot "$RUNNER_TEMP/folio-speech-1440x1040.png"
 agent-browser close
