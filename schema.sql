@@ -33,7 +33,13 @@ begin
      and bool_or(column_name='meeting' and data_type='uuid')
      and bool_or(column_name='port' and data_type='integer'
                  and column_default='nextval(''desktop_ports''::regclass)')
- ) then
+ ) and to_regclass('desktop_ports')=to_regclass('public.desktop_ports')
+   and exists (
+     select 1 from pg_constraint
+     where conrelid=to_regclass('public.desktops') and contype='f'
+       and confrelid=to_regclass('public.meetings')
+   ) then
+   lock table public.desktops in access exclusive mode;
    if not exists (select 1 from public.desktops) then
      drop table public.desktops;
      drop sequence public.desktop_ports;
