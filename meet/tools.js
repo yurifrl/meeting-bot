@@ -77,8 +77,7 @@ export function installTools(s, code, browser, desktops) {
     (source, text, signal) => desktops.forward(id, source, text, signal),
     (tool, cancel, issued) => runTool(s, tool, cancel, issued),
   );
-  s.forward = (source, text) => {
-    if (admitted(s))
-      return s.freefall.forward(source, text, s.presentation.generation);
+  s.forward = (source, text, capturedAt = Date.now()) => {
+    if (admitted(s)) return s.freefall.forward(source, text, capturedAt);
   };
 }

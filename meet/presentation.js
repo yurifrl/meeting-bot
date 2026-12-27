@@ -4,7 +4,10 @@ export function presentationController(driver) {
     owned = false,
     closed = false;
   let pending = Promise.resolve();
-  let generation = 0;
+  let generation = { stoppedAt: -Infinity };
+  function invalidate() {
+    generation = { stoppedAt: Date.now() };
+  }
   function report(state, error = null) {
     return (status = Object.freeze({ state, error }));
   }
@@ -35,7 +38,7 @@ export function presentationController(driver) {
         if ((await driver.active()) === true && !closed && !signal?.aborted)
           return report("sharing");
         // A loss of the track in Meet invalidates earlier requests too.
-        if (generation === before) generation++;
+        if (generation === before) invalidate();
         return stop();
       }
       if (!signal || signal.aborted) return status;
@@ -47,7 +50,7 @@ export function presentationController(driver) {
         return report("sharing");
     } catch {
       // Even a failed start can have opened a capture tab.
-      if (generation === before) generation++;
+      if (generation === before) invalidate();
     }
     if ((await stop()).error || closed || signal?.aborted) return status;
     return report("error", "Could not verify screen sharing.");
@@ -66,25 +69,23 @@ export function presentationController(driver) {
     get status() {
       return status;
     },
-    get generation() {
-      return generation;
-    },
-    run(name, issued = generation) {
+    run(name, issued = Infinity) {
       if (name === "share_screen") {
-        // A stop from any viewer invalidates requests still being interpreted.
-        if (issued !== generation) return Promise.resolve(status);
+        // Speech can be waiting for Whisper when a viewer stops presenting.
+        if (issued <= generation.stoppedAt) return Promise.resolve(status);
         if (closed || opening) return pending;
+        const before = generation;
         const start = new AbortController();
         opening = start;
         return enqueue(async () => {
           const result =
-            issued === generation ? await check(start.signal) : status;
+            before === generation ? await check(start.signal) : status;
           if (opening === start) opening = undefined;
           return result;
         });
       }
       if (name === "stop_sharing") {
-        generation++;
+        invalidate();
         cancelStart();
         return enqueue(stop);
       }

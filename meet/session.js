@@ -71,6 +71,7 @@ export async function monitor(
       if (${!!s.admitted} && !window.folioPoll.active)
         return {state:'Disconnected',done:true};
       const result = window.folioPoll(${stop});
+      result.capturedAt = Date.now();
       window.folioPoll.active = true;
       ${chat}
       ${readSpeech}
@@ -78,6 +79,7 @@ export async function monitor(
     })()`;
     const {
       state,
+      capturedAt = Date.now(),
       chunks = [],
       done,
       authFailed,
@@ -94,7 +96,7 @@ export async function monitor(
     s.state = state;
     if (!s.admitted && (stop || done || !admittedStates.includes(state)))
       return done;
-    const elapsed = Date.now() - s.start;
+    const elapsed = capturedAt - s.start;
     const frames = chunks.map((chunk) => {
       const pcm = Buffer.from(chunk, "base64");
       if (pcm.length !== 8192) throw Error("Invalid audio");
@@ -123,20 +125,25 @@ export async function monitor(
     if (s.admitted && canCaption && elapsed >= captionsResumeAt) {
       if (done) s.admitted = false;
       for (const [i, line] of captions.entries()) {
-        const { speaker, text } = line;
+        const { speaker, text, capturedAt } = line;
         // Preserve reading order when several rows settle in one poll.
         lastCaptionAt = Math.max(
           lastCaptionAt + 1,
           elapsed - captions.length + i + 1,
         );
-        await speech.caption({ speaker, text, at: lastCaptionAt });
+        await speech.caption({
+          speaker,
+          text,
+          at: lastCaptionAt,
+          capturedAt: capturedAt - s.start,
+        });
       }
       if (captions.length && !done) s.state = "Transcribing · Meet captions";
     }
     if (!stop && !done && s.admitted) {
       if (alone(otherParticipants))
         leaveMeeting(s, "Left Meet after being alone");
-      for (const text of requests) s.forward?.("chat", text);
+      for (const text of requests) s.forward?.("chat", text, capturedAt);
       if (s.presentation?.status.state === "sharing" && !s.checkingShare) {
         s.checkingShare = s.presentation.refresh().finally(() => {
           s.checkingShare = null;

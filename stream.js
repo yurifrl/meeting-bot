@@ -30,7 +30,7 @@ export function transcription(
   const utterances = new Map();
   const pauseMs = 850;
   function emit(turn) {
-    if (turn.text && !turn.failed) onSpeech?.(turn.text);
+    if (turn.text && !turn.failed) onSpeech?.(turn.text, turn.start);
     turn.text = "";
     turn.until = null;
   }
@@ -53,6 +53,7 @@ export function transcription(
           );
           if (!turn || !count || turn.failed) continue;
           if (turn.until != null && start - turn.until >= pauseMs) emit(turn);
+          if (!turn.text) turn.start = start;
           turn.text += (turn.text ? " " : "") + seg.text;
           turn.until = at + Math.round((seg.end ?? seg.start) * 1000);
           // Discard an overlong continuous transmission instead of forwarding
@@ -83,11 +84,11 @@ export function transcription(
   return {
     push: buffer.push,
     flush,
-    caption({ speaker, text, at }) {
+    caption({ speaker, text, at, capturedAt = at }) {
       const event = JSON.stringify(["caption", at, speaker]);
       return enqueue(async () => {
         if (await append(query, id, event, speaker, text, null, at))
-          onSpeech?.(text);
+          onSpeech?.(text, capturedAt);
       });
     },
     end() {

@@ -26,7 +26,7 @@ test("caption actions run only after a new transcript row is saved", async () =>
     "meeting",
   ]);
   expect(query.mock.calls[0][1]).toBe(query.mock.calls[1][1]);
-  expect(action.mock.calls).toEqual([[line.text]]);
+  expect(action.mock.calls).toEqual([[line.text, line.at]]);
   expect(error).not.toHaveBeenCalled();
 });
 
@@ -70,7 +70,7 @@ test("Whisper retains its timestamps and skips actions for duplicate rows", asyn
       1500,
       "meeting",
     ]);
-    expect(action.mock.calls).toEqual([["Next sentence"]]);
+    expect(action.mock.calls).toEqual([["Next sentence", 1500]]);
   } finally {
     recognize.mockRestore();
   }
@@ -111,7 +111,7 @@ test("speech split across Whisper segments and five-second windows arrives once 
     speech.flush(who);
     await speech.end();
     expect(query.mock.calls.map((call) => call[5])).toEqual([4100, 4600, 5000]);
-    expect(send.mock.calls).toEqual([["Folio, leave the browser open"]]);
+    expect(send.mock.calls).toEqual([["Folio, leave the browser open", 4100]]);
   } finally {
     decode.mockRestore();
   }
@@ -134,7 +134,10 @@ test("a gap inside one window and silence at its exact end separate utterances",
   try {
     speech.push({ who: "A", at: 0, pcm: Buffer.alloc(160000) });
     await speech.flush("A");
-    expect(send.mock.calls).toEqual([["Hello"], ["Folio, take notes"]]);
+    expect(send.mock.calls).toEqual([
+      ["Hello", 0],
+      ["Folio, take notes", 3500],
+    ]);
   } finally {
     decode.mockRestore();
   }
@@ -169,7 +172,7 @@ test("a failed audio write discards the partial utterance and preserves the next
     speech.push({ who: "A", at: 3000, pcm: Buffer.alloc(32000) });
     await speech.end();
     expect(error).toHaveBeenCalledTimes(1);
-    expect(send.mock.calls).toEqual([["Next"]]);
+    expect(send.mock.calls).toEqual([["Next", 3000]]);
   } finally {
     decode.mockRestore();
   }

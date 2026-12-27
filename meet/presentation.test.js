@@ -84,7 +84,7 @@ test("a track ended in Meet invalidates pending share decisions and duplicates",
   for (const mode of ["refresh", "duplicate", "during refresh"]) {
     const { controller, driver, calls } = meeting();
     await controller.run("share_screen");
-    const issued = controller.generation;
+    const issued = Date.now();
     driver.live = false;
     if (mode !== "duplicate") {
       const checking = controller.refresh();

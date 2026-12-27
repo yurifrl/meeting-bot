@@ -188,8 +188,8 @@ async function monitorMeet(s, code, desktops) {
         s.errors.speech =
           "Speech processing failed. Check Whisper and reconnect.";
       },
-      (text) => {
-        s.forward?.("speech", text);
+      (text, at) => {
+        s.forward?.("speech", text, s.start + at);
       },
     );
     const command = (...args) =>

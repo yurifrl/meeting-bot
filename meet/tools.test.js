@@ -1,5 +1,6 @@
 import { expect, mock, spyOn, test } from "bun:test";
 import { runInNewContext } from "node:vm";
+import { transcription } from "../stream.js";
 import { readChat } from "./chat.js";
 import { desktopBridge } from "./freefall.js";
 import { installTools, runTool } from "./tools.js";
@@ -95,6 +96,61 @@ test("admin or agent stop invalidates every earlier unresolved presentation requ
     await pending;
     expect(s.presentation.status.state).toBe("idle");
     expect(events).toEqual([]);
+  }
+});
+
+test("a stop during Whisper decoding invalidates the old audio but permits a fresh share", async () => {
+  const { s, pool } = coldMeeting();
+  s.admitted = true;
+  s.start = Date.now() - 5000;
+  let live = false;
+  const start = mock(async () => {
+    live = true;
+  });
+  s.presentation = presentationController({
+    start,
+    stop: async () => {
+      live = false;
+    },
+    active: async () => live,
+  });
+  pool.forward.mockResolvedValue({ tool: "share_screen" });
+  const decoding = Promise.withResolvers();
+  const fetchAudio = spyOn(globalThis, "fetch").mockReturnValue(
+    decoding.promise,
+  );
+  const forwarded = [];
+  const speech = transcription(
+    s.id,
+    mock(),
+    (text, at) => {
+      forwarded.push(s.forward("speech", text, s.start + at));
+    },
+    async () => ({ count: 1 }),
+  );
+  try {
+    await runTool(s, "share_screen");
+    speech.push({ who: "Google Meet", at: 1000, pcm: Buffer.alloc(32000) });
+    const saved = speech.flush("Google Meet");
+    await Promise.resolve();
+    expect(fetchAudio).toHaveBeenCalledTimes(1);
+    expect(await runTool(s, "stop_sharing")).toBe(true);
+    decoding.resolve(
+      Response.json({
+        segments: [{ text: "Folio, present", start: 0.1, end: 0.9 }],
+        language: "en",
+      }),
+    );
+    await saved;
+    await Promise.all(forwarded);
+    expect(pool.forward).toHaveBeenCalledTimes(1);
+    expect(s.presentation.status.state).toBe("idle");
+    expect(start).toHaveBeenCalledTimes(1);
+    await s.forward("speech", "Folio, present", Date.now() + 1);
+    expect(s.presentation.status.state).toBe("sharing");
+    expect(start).toHaveBeenCalledTimes(2);
+  } finally {
+    fetchAudio.mockRestore();
   }
 });
 test("independent desktop decisions cannot suppress leave or stop", async () => {

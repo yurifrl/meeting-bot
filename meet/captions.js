@@ -77,6 +77,8 @@ export function readCaptions(stop = false) {
       speaker,
       text,
       since: now,
+      capturedAt:
+        sameSpeaker && prior.text !== prior.sent ? prior.capturedAt : now,
       sent: sameSpeaker ? prior.sent : "",
       afterPause:
         sameSpeaker && (prior.afterPause || now - prior.since >= 2 * settleMs),
@@ -106,7 +108,8 @@ export function readCaptions(stop = false) {
     const text = line.text === line.sent ? "" : unsent(line);
     line.afterPause = false;
     line.sent = line.text;
-    if (text) result.push({ speaker: line.speaker, text });
+    if (text)
+      result.push({ speaker: line.speaker, text, capturedAt: line.capturedAt });
   }
   return result;
 }

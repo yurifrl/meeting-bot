@@ -174,7 +174,7 @@ test("a chat request cannot end a call without a desktop decision", async () => 
     ],
     { push: mock(), end: mock() },
   );
-  expect(s.forward.mock.calls).toEqual([["chat", "@Folio leave"]]);
+  expect(s.forward.mock.calls).toEqual([["chat", "@Folio leave", 2250]]);
   expect(s.leaveReason).toBeUndefined();
 });
 
@@ -192,10 +192,10 @@ test("silent Meet saves only settled captions and flushes the last row on leave"
   );
   expect(states).toContain("Transcribing · Meet captions");
   expect(s.leaveReason).toBeUndefined();
-  expect(s.forward).toHaveBeenCalledWith("chat", "@Folio leave");
+  expect(s.forward).toHaveBeenCalledWith("chat", "@Folio leave", 2750);
   expect(speech.caption.mock.calls).toEqual([
-    [{ speaker: "Ana", text: "First line", at: 2500 }],
-    [{ speaker: "Jo", text: "Last line", at: 2900 }],
+    [{ speaker: "Ana", text: "First line", at: 2500, capturedAt: 500 }],
+    [{ speaker: "Jo", text: "Last line", at: 2900, capturedAt: 2750 }],
   ]);
   expect(speech.push).not.toHaveBeenCalled();
 });
@@ -218,8 +218,8 @@ test("natural departure flushes pending captions once in reading order", async (
   );
   expect(polls).toEqual([false, false, false]);
   expect(speech.caption.mock.calls).toEqual([
-    [{ speaker: "Ana", text: "One", at: 599 }],
-    [{ speaker: "Ana", text: "Two", at: 600 }],
+    [{ speaker: "Ana", text: "One", at: 599, capturedAt: 500 }],
+    [{ speaker: "Ana", text: "Two", at: 600, capturedAt: 500 }],
   ]);
 });
 
@@ -369,7 +369,14 @@ test("captions recover after a notification tone without replaying overlapping w
     speaker,
   );
   expect(speech.caption.mock.calls).toEqual([
-    [{ speaker: "Ana", text: "Folio, share screen.", at: 9150 }],
+    [
+      {
+        speaker: "Ana",
+        text: "Folio, share screen.",
+        at: 9150,
+        capturedAt: 7050,
+      },
+    ],
   ]);
 });
 
