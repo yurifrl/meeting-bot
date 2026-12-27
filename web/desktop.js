@@ -6,7 +6,21 @@ const input = document.querySelector("input");
 const config = { codec: "avc1.42E01F", optimizeForLatency: true };
 let socket;
 
+function report(freefall) {
+  if (parent !== window) parent.postMessage({ freefall }, location.origin);
+}
+
+addEventListener("message", (event) => {
+  if (event.origin !== location.origin || event.source !== parent) return;
+  const request = event.data?.freefall;
+  if (typeof request !== "string" || !/^(on|off|run .+)$/.test(request)) return;
+  if (canvas.dataset.live && socket?.readyState === WebSocket.OPEN)
+    send("freefall " + request);
+  else report("disconnected");
+});
+
 function failed(message, reconnect = true) {
+  report("disconnected");
   status.hidden = false;
   status.querySelector("p").textContent = message;
   retry.hidden = !reconnect;
@@ -26,6 +40,7 @@ function connect() {
       ctx.drawImage(frame, 0, 0);
       frame.close();
       clearTimeout(timeout);
+      if (!canvas.dataset.live) ws.send("freefall status");
       canvas.dataset.live = "true";
       status.hidden = true;
     },
@@ -33,6 +48,7 @@ function connect() {
   });
   decoder.configure(config);
   ws.onmessage = ({ data }) => {
+    if (typeof data === "string") return report(data.slice(9));
     if (decoder.state !== "configured" || decoder.decodeQueueSize > 30)
       return ws.close();
     decoder.decode(

@@ -346,6 +346,62 @@ $("#connect").onclick = async () => {
   }
 };
 const desktop = $("#desktop");
+const toggle = $("#freefallToggle");
+const command = $("#freefallCommand");
+const result = $("#freefallResult");
+const run = $("#freefallRun");
+function freefallState(state) {
+  const on = state === "on";
+  $("#freefall").hidden = state === "disconnected";
+  toggle.disabled = state === "unavailable";
+  toggle.textContent = "Freefall " + state;
+  toggle.setAttribute("aria-checked", String(on));
+  $("#freefallControls").hidden = !on;
+  $("#feed").toggleAttribute("data-freefall", on);
+  run.disabled = !on;
+  command.disabled = !on;
+  if (!on) command.value = "";
+  result.textContent =
+    on && m.googleMeet
+      ? "Say “Freefall, scroll down” in Meet, then review it in the transcript."
+      : "";
+}
+function requestFreefall(request) {
+  desktop.contentWindow.postMessage({ freefall: request }, location.origin);
+}
+toggle.onclick = () => {
+  toggle.disabled = true;
+  requestFreefall(
+    toggle.getAttribute("aria-checked") === "true" ? "off" : "on",
+  );
+};
+$("#freefall").onsubmit = (event) => {
+  event.preventDefault();
+  if (run.disabled || !command.value.trim()) return;
+  run.disabled = command.disabled = true;
+  result.textContent = "Sending…";
+  requestFreefall("run " + command.value.trim());
+};
+window.addEventListener("message", (event) => {
+  if (
+    event.source !== desktop.contentWindow ||
+    event.origin !== location.origin
+  )
+    return;
+  const status = event.data?.freefall;
+  if (["on", "off", "unavailable", "disconnected"].includes(status))
+    return freefallState(status);
+  if ($("#freefallControls").hidden) return;
+  run.disabled = command.disabled = false;
+  if (status === "sent") command.value = "";
+  result.textContent = {
+    sent: "Sent to the desktop.",
+    unsupported:
+      "Unsupported command. Try “type Hello”, “scroll down” or “press enter”.",
+    busy: "Freefall is busy. Try again.",
+    error: "Freefall could not send this command.",
+  }[status];
+});
 $("#expandDesktop").onclick = () => desktop.requestFullscreen();
 $("#startDesktop").onclick = async () => {
   $("#startDesktop").disabled = true;
@@ -374,7 +430,10 @@ function renderDesktop() {
   desktop.hidden = !show;
   if (show && !desktop.hasAttribute("src"))
     desktop.src = "/" + m.id + "/desktop";
-  if (!show) desktop.removeAttribute("src");
+  if (!show && desktop.hasAttribute("src")) {
+    desktop.removeAttribute("src");
+    freefallState("disconnected");
+  }
 }
 function presence() {
   if (
@@ -498,6 +557,25 @@ function render() {
         el("small", time(s.ms) + " " + (s.lang || "").toUpperCase()),
         el("p", s.body),
       );
+      // Meet mixes all speakers. A wake phrase only proposes a command.
+      const phrase = s.body.trim().match(/^free\s?fall[,.:!?]?\s+(.+)$/i)?.[1];
+      if (
+        m.googleMeet &&
+        s.speaker === "Google Meet" &&
+        phrase &&
+        phrase.length <= command.maxLength
+      ) {
+        const review = el("button", "Review in Freefall");
+        review.className = "review";
+        review.onclick = () => {
+          if (command.disabled) return;
+          command.value = phrase;
+          result.textContent =
+            "From Meet. Review the command before running it.";
+          command.focus();
+        };
+        d.append(review);
+      }
       feed.append(d);
     }
     if (bottom) feed.scrollTop = feed.scrollHeight;

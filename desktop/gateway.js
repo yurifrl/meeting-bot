@@ -46,6 +46,60 @@ function stop(proc) {
   proc.exited.then(() => clearTimeout(timer));
 }
 
+// A single desktop owns the switch, including across viewer reconnects.
+// Pass the private command through stdin, never a shell or process arguments.
+async function translate(phrase) {
+  const child = Bun.spawn(["python3", "-EsB", "/opt/folio/actions.py"], {
+    stdin: Buffer.from(phrase),
+    stdout: "pipe",
+    stderr: "ignore",
+    timeout: 3000,
+  });
+  const input = await new Response(child.stdout).text();
+  if ((await child.exited) !== 0) throw Error("Freefall failed");
+  return input;
+}
+
+let agent = "unavailable";
+try {
+  if ((await translate("scroll down")) === "wheel 0 360\n") agent = "on";
+} catch {
+  console.error("Freefall unavailable");
+}
+let revision = 0;
+let busy = false;
+async function freefall(ws, request) {
+  if (agent === "unavailable" || request === "status")
+    return ws.sendText("freefall " + agent);
+  if (request === "on" || request === "off") {
+    if (agent !== request) {
+      agent = request;
+      revision++;
+      ws.publish("freefall", "freefall " + agent);
+    }
+    return ws.sendText("freefall " + agent);
+  }
+  if (agent !== "on") return ws.sendText("freefall off");
+  if (!request.startsWith("run ")) return ws.sendText("freefall unsupported");
+  if (busy) return ws.sendText("freefall busy");
+  const version = revision;
+  busy = true;
+  try {
+    const lines = await translate(request.slice(4));
+    if (version !== revision || ws.readyState !== 1) return;
+    if (!lines) return ws.sendText("freefall unsupported");
+    const { proc } = ws.data;
+    if (proc.exitCode !== null) return ws.close(1011);
+    proc.stdin.write(lines);
+    await proc.stdin.flush();
+    ws.sendText("freefall sent");
+  } catch {
+    ws.sendText("freefall error");
+  } finally {
+    busy = false;
+  }
+}
+
 // Do not pass Kubernetes readiness until the actual compositor and encoder
 // have produced a keyframe, even on a machine without a GPU.
 const probe = start();
@@ -79,6 +133,7 @@ Bun.serve({
     closeOnBackpressureLimit: true,
     async open(ws) {
       const proc = (ws.data.proc = start());
+      ws.subscribe("freefall");
       try {
         for await (const packet of frames(proc)) {
           if (ws.sendBinary(packet) === 0) break;
@@ -92,6 +147,7 @@ Bun.serve({
     message(ws, line) {
       if (typeof line !== "string" || /[\r\n\0]/.test(line))
         return ws.close(1008);
+      if (line.startsWith("freefall ")) return freefall(ws, line.slice(9));
       const input = ws.data.proc.stdin;
       input.write(line + "\n");
       input.flush();

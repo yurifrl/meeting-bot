@@ -9,6 +9,14 @@ The Kubernetes `desktop` target builds [TailRemote 2.5.1](https://github.com/Lew
 - The [viewer](../web/desktop.js) uses WebCodecs over the existing HTTPS ingress. This replaces upstream WebRTC signaling and peer pairing for this deployment. It trades direct media delivery for a single private route that works without exposing pod IPs or adding a relay. Each viewer consumes encoder time and server bandwidth.
 - Only the signed-in admin can connect. The browser sends pointer, key and text events. Clipboard, file transfer and desktop audio are outside this integration. The Google account and meeting audio stay with the separate bot.
 
+## Freefall on the meeting desktop
+
+New desktops enable [Freefall 0.3.2 instant commands](https://github.com/walidboulanouar/freefall/blob/v0.3.2/src/freefall/instant.py) after an offline startup check. [The adapter](actions.py) translates recognized phrases into TailRemote input for the focused application. It runs locally on amd64 and arm64 with no model, external API key, capture portal or extra listening port. The image includes Freefall's license in `/usr/share/doc/freefall`.
+
+- Try `type "Meeting notes"`, `press enter`, `press control+s`, `undo`, `scroll down`, `page up`, `zoom in` or `double click`. Clicks use the current pointer. Use quotes for literal text with punctuation. Commands are limited to 120 characters in the admin page.
+- In a Google Meet transcript, lines beginning with “Freefall” or “Free fall” offer **Review in Freefall**. The Listener uses Folio's existing transcription. Only **Run** sends the reviewed phrase to the desktop. Meeting participants cannot trigger input by talking. The desktop receives no raw meeting audio.
+- The switch is shared by both viewers of a desktop. Switching off cancels pending Freefall input and leaves manual controls available. Recreating the desktop restores the default. An unavailable engine leaves manual controls available, too. Unsupported requests such as opening apps or URLs never fall through to another agent.
+
 ## Build and verify
 
 From the repository root, run the following in a Docker-compatible build environment.
@@ -23,7 +31,7 @@ The [image recipe](Dockerfile), [compositor settings](sway.conf), startup script
 
 ## OpenSky and Freefall on Linux
 
-These optional images share the X11 display and PulseAudio devices. The published TailRemote desktop and default DeskDive lab remain separate.
+These optional lab images share the X11 display and PulseAudio devices. OpenSky, DeskDive and Freefall's native client are absent from the published TailRemote desktop.
 
 | Docker target | Linux platforms | Applications |
 | --- | --- | --- |
@@ -72,4 +80,4 @@ docker stop folio-agents
 
 - On X11, OpenSky passed its screen check and typed into Mousepad using a local command. Its Linux package needs extra setup for voice. [Experimental Sway mode](https://github.com/saadkamal/opensky/blob/v0.9.18/docs/linux.md#niri-and-sway) limits commands to scrolling, screenshots, opening apps and labels. The screenshot command failed its focus check in the headless lab.
 - Freefall captured X11 in dry-run mode. Its [native Wayland client](https://github.com/walidboulanouar/freefall/blob/v0.3.2/clients/linux/src/lib.rs#L10-L14) requires a screen capture portal and PipeWire. The minimal Sway pod lacks that portal.
-- The separate [Freefall server](https://github.com/walidboulanouar/freefall/blob/v0.3.2/protocol/freefall-protocol.v1.json#L6-L25) accepted a 1280 × 720 Sway JPEG and synthetic audio from `meeting.monitor` resampled to 24 kHz mono PCM16. Scripted speech and planning produced five dry-run commands. A live Meet feed, real speech recognition and authorized execution still need integration.
+- The separate [Freefall server](https://github.com/walidboulanouar/freefall/blob/v0.3.2/protocol/freefall-protocol.v1.json#L6-L25) accepted a 1280 × 720 Sway JPEG and synthetic audio from `meeting.monitor` resampled to 24 kHz mono PCM16. Scripted speech and planning produced five dry-run commands. This experiment stays in the lab. The meeting desktop uses the offline command engine described above.

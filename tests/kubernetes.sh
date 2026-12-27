@@ -86,6 +86,21 @@ agent-browser eval '(async () => {
 sleep 2
 kubectl -n folio-desktops exec "$pod" -- grep -q 'tailremote' '/home/ubuntu/Meeting notes.txt'
 echo "TailRemote saved text typed through the browser"
+agent-browser wait '#freefallToggle[aria-checked="true"]'
+agent-browser click '#freefallToggle'
+agent-browser wait '#freefallToggle[aria-checked="false"]'
+agent-browser reload
+agent-browser wait '#freefall:not([hidden]) #freefallToggle[aria-checked="false"]:enabled' --timeout 45000
+agent-browser click '#freefallToggle'
+agent-browser wait '#freefallToggle[aria-checked="true"]'
+for command in 'press enter' 'type "Freefall live"' 'press control+s'; do
+  agent-browser fill '#freefallCommand' "$command"
+  agent-browser click '#freefallRun'
+  agent-browser wait --fn 'document.querySelector("#freefallCommand").value === ""'
+done
+sleep 1
+kubectl -n folio-desktops exec "$pod" -- grep -q 'Freefall live' '/home/ubuntu/Meeting notes.txt'
+echo "Freefall persisted the off switch across reloads and saved text when re-enabled"
 for size in 375x812 1440x1040; do
   agent-browser set viewport "${size%x*}" "${size#*x}"
   agent-browser wait --fn '(() => {

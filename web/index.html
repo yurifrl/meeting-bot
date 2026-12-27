@@ -55,6 +55,32 @@
           allow="fullscreen"
           referrerpolicy="no-referrer"
         ></iframe>
+        <form id="freefall" hidden>
+          <div class="row">
+            <button
+              id="freefallToggle"
+              type="button"
+              role="switch"
+              aria-label="Freefall"
+              aria-checked="false"
+            >
+              Freefall off
+            </button>
+            <small>OpenSky off · DeskDive off</small>
+          </div>
+          <div class="line" id="freefallControls" hidden>
+            <input
+              id="freefallCommand"
+              aria-label="Freefall command"
+              placeholder="Try “scroll down” or “type Hello”"
+              autocomplete="off"
+              maxlength="120"
+              required
+            />
+            <button class="primary" id="freefallRun">Run</button>
+          </div>
+          <small id="freefallResult" role="status"></small>
+        </form>
         <small
           >Temporary desktop. Save your files before leaving the meeting.
           <a

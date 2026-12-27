@@ -418,6 +418,43 @@ button:disabled {
 #desktop:fullscreen {
   height: 100%;
 }
+#freefall {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+  margin: 8px 0;
+}
+#freefall .row {
+  flex-wrap: wrap;
+  margin: 0;
+}
+#freefallToggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#freefallToggle::before {
+  content: "";
+  width: 28px;
+  height: 16px;
+  border-radius: 12px;
+  background: radial-gradient(circle at 8px 8px, white 5px, transparent 6px)
+    var(--soft);
+}
+#freefallToggle[aria-checked="true"] {
+  color: var(--pine);
+  background: #edf4ed;
+}
+#freefallToggle[aria-checked="true"]::before {
+  background: radial-gradient(circle at 20px 8px, white 5px, transparent 6px)
+    var(--pine);
+}
+#freefallCommand {
+  font-size: 16px;
+}
+#feed:not([data-freefall]) .review {
+  display: none;
+}
 #connectRow {
   margin: 0 0 16px;
   color: var(--soft);

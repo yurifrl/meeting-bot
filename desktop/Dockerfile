@@ -19,19 +19,31 @@ FROM ubuntu:24.04 AS base
 # Use the default Adwaita theme. Omit Ubuntu’s extra file-type icons.
 RUN echo 'path-exclude=/usr/share/icons/Humanity/*' > /etc/dpkg/dpkg.cfg.d/folio-icons
 
+FROM scratch AS freefall-source
+ADD --checksum=sha256:69aee1d64dd06882d5d44098fb7bec14122875d0f43bcfa56da27fb7dc80bf2f \
+ https://codeload.github.com/walidboulanouar/freefall/tar.gz/refs/tags/v0.3.2 /freefall.tar.gz
+
+# Freefall's instant command engine uses only Python's standard library.
+FROM base AS freefall-instant
+COPY --from=freefall-source /freefall.tar.gz /tmp/
+WORKDIR /src
+RUN tar xzf /tmp/freefall.tar.gz --strip-components=1 freefall-0.3.2/src/freefall freefall-0.3.2/LICENSE
+
 FROM base AS desktop
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
- sway swaybg dbus-daemon mousepad thunar fonts-dejavu-core adwaita-icon-theme tini \
+ sway swaybg dbus-daemon mousepad thunar fonts-dejavu-core adwaita-icon-theme tini python3 \
  libx264-164 libxkbcommon0 libssl3t64 libpam0g libpipewire-0.3-0t64 libei1 && rm -rf /var/lib/apt/lists/*
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/
 COPY --from=native /src/build/tailremote /usr/local/bin/
 COPY --from=native /src/LICENSE /src/THIRD_PARTY_LICENSES.md /usr/share/doc/tailremote/
+COPY --from=freefall-instant /src/src/freefall /opt/folio/freefall
+COPY --from=freefall-instant /src/LICENSE /usr/share/doc/freefall/LICENSE
 RUN tailremote --version
 ENV HOME=/home/ubuntu XDG_RUNTIME_DIR=/tmp/folio-runtime XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway \
  WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman GDK_BACKEND=wayland
 WORKDIR /home/ubuntu
 COPY --chmod=755 start-gateway.sh test.sh /opt/folio/
-COPY boot.sh sway.conf gateway.js smoke.js /opt/folio/
+COPY boot.sh sway.conf gateway.js actions.py smoke.js /opt/folio/
 USER 1000:1000
 ENTRYPOINT ["/usr/bin/tini","--"]
 CMD ["bash","/opt/folio/boot.sh"]
@@ -58,10 +70,6 @@ USER ubuntu
 
 # Freefall v0.3.2 ships an x86-only AppImage. Build both halves natively
 # for ARM64, retaining its Linux launcher and loopback-only server defaults.
-FROM scratch AS freefall-source
-ADD --checksum=sha256:69aee1d64dd06882d5d44098fb7bec14122875d0f43bcfa56da27fb7dc80bf2f \
- https://codeload.github.com/walidboulanouar/freefall/tar.gz/refs/tags/v0.3.2 /freefall.tar.gz
-
 FROM rust:1.98.1-slim-bookworm AS freefall-client
 RUN test "$(dpkg --print-architecture)" = arm64 && apt-get update && \
  apt-get install -y --no-install-recommends libpipewire-0.3-dev clang pkg-config && rm -rf /var/lib/apt/lists/*

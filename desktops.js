@@ -238,7 +238,17 @@ export const desktopSockets = {
     client.data.upstream = upstream;
     upstream.binaryType = "arraybuffer";
     upstream.onmessage = ({ data }) => {
-      if (!valid() || typeof data === "string") return client.close(1008);
+      if (!valid()) return client.close(1008);
+      if (typeof data === "string") {
+        if (
+          !/^freefall (on|off|unavailable|sent|unsupported|busy|error)$/.test(
+            data,
+          )
+        )
+          return client.close(1008);
+        if (client.sendText(data) === 0) client.close();
+        return;
+      }
       if (client.sendBinary(data) === 0) client.close();
     };
     upstream.onerror = () => client.close(1011);
