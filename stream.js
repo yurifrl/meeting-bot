@@ -45,6 +45,7 @@ export function transcription(
   );
   return {
     push: buffer.push,
+    flush: buffer.flush,
     caption({ speaker, text, at }) {
       const event = JSON.stringify(["caption", at, speaker]);
       return enqueue(() => save(event, speaker, text, null, at));

@@ -28,7 +28,9 @@ export async function runTool(s, name) {
 export function receive(s, text, voice = false) {
   if (!s.admitted || s.finished || s.stopped || typeof text !== "string")
     return;
-  const prefix = voice ? /^\s*(?:hey\s+)?f[oó]lio[,.:]?\s+/i : /^\s*@folio\s+/i;
+  const prefix = voice
+    ? /^\s*(?:hey,?\s+)?f[oó]lio[,.:]?\s+/i
+    : /^\s*@folio\s+/i;
   if (!prefix.test(text)) return;
   const request = text.replace(prefix, "").trim();
   const command = meetingCommand(

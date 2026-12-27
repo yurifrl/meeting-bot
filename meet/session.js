@@ -21,6 +21,11 @@ export function meetCode(link) {
   }
 }
 
+const admittedStates = [
+  "Transcribing",
+  "Joined · waiting for audio",
+  "Enable audio in Chrome",
+];
 function audible(pcm) {
   for (let i = 0; i < pcm.length; i += 2) {
     if (Math.abs(pcm.readInt16LE(i)) > 32) return true;
@@ -48,7 +53,7 @@ export async function monitor(
   const alone = aloneTimer(env);
   let readMonitor;
   const canCaption = typeof speech.caption === "function";
-  let audioUntil = -Infinity;
+  let captionsResumeAt = -Infinity;
   let lastCaptionAt = -1;
   const poll = async (stop) => {
     const chat =
@@ -87,6 +92,8 @@ export async function monitor(
       return true;
     }
     s.state = state;
+    if (!s.admitted && (stop || done || !admittedStates.includes(state)))
+      return done;
     const elapsed = Date.now() - s.start;
     const frames = chunks.map((chunk) => {
       const pcm = Buffer.from(chunk, "base64");
@@ -97,27 +104,23 @@ export async function monitor(
     // the next interval. Prefer incoming WebRTC speech over speaker playback.
     const monitor = await readMonitor?.(stop || !!done);
     const direct = frames.some(audible);
-    const playback = !direct && monitor?.length && audible(monitor);
-    // Keep the caption cursor moving during speech, discarding overlap.
-    // Allow a full Whisper batch plus a poll to drain before falling back.
-    if (state === "Transcribing" || direct || playback)
-      audioUntil = elapsed + 6000;
-    const useAudio = !canCaption || elapsed < audioUntil;
-    if (useAudio && !done && s.admitted && elapsed < audioUntil)
-      s.state = "Transcribing";
-    if (playback || (useAudio && !frames.length && monitor?.length)) {
+    if (direct || (monitor?.length && audible(monitor))) {
+      const pcm = direct ? Buffer.concat(frames) : monitor;
+      // Keep reading captions but discard overlap with the last audio batch.
+      captionsResumeAt = elapsed + 6000;
+      if (!done && !stop) s.state = "Transcribing";
       speech.push({
         who: "Google Meet",
-        pcm: monitor,
-        at: Math.max(0, Math.round(elapsed - monitor.length / 32)),
+        pcm,
+        at: Math.max(0, Math.round(elapsed - pcm.length / 32)),
       });
-    } else if (useAudio) {
-      let at = elapsed - frames.length * 256;
-      for (const pcm of frames) {
-        speech.push({ who: "Google Meet", pcm, at: Math.max(0, at) });
-        at += 256;
-      }
-    } else if (s.admitted) {
+    } else {
+      // A muted track may stop producing samples before the five-second batch
+      // fills. Send the partial utterance once and skip silence-only windows.
+      speech.flush?.("Google Meet");
+      if (state === "Transcribing") s.state = "Joined · waiting for audio";
+    }
+    if (s.admitted && canCaption && elapsed >= captionsResumeAt) {
       if (done) s.admitted = false;
       for (const [i, line] of captions.entries()) {
         const { speaker, text } = line;
@@ -128,7 +131,7 @@ export async function monitor(
         );
         await speech.caption({ speaker, text, at: lastCaptionAt });
       }
-      if (lastCaptionAt >= 0 && !done) s.state = "Transcribing · Meet captions";
+      if (captions.length && !done) s.state = "Transcribing · Meet captions";
     }
     if (!stop && !done && s.admitted) {
       if (alone(otherParticipants))
@@ -155,17 +158,12 @@ export async function monitor(
     const deadline = Date.now() + 300000;
     while (!s.stopped && !s.errors.speech) {
       if (await poll(false)) break;
-      if (
-        !s.admitted &&
-        !s.stopped &&
-        [
-          "Transcribing",
-          "Joined · waiting for audio",
-          "Enable audio in Chrome",
-        ].includes(s.state)
-      ) {
+      if (!s.admitted && !s.stopped && admittedStates.includes(s.state)) {
         s.admitted = true;
-        readMonitor = s.speaker?.capture();
+        readMonitor = s.speaker?.capture(() => {
+          s.errors.playback =
+            "Meet speaker capture failed. Reconnect to restore it.";
+        });
       }
       if (!s.admitted && Date.now() > deadline) {
         s.errors.meet = "Admission timed out";

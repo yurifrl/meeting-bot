@@ -23,7 +23,7 @@ const account = {
   GOOGLE_ACCOUNT_1_EMAIL: "bot@example.invalid",
   GOOGLE_ACCOUNT_1_PASSWORD: "dummy'password",
 };
-test("End closes Chrome and flushes the last partial speech window after login", async () => {
+test("End before admission closes Chrome without transcribing lobby audio", async () => {
   const s = { start: Date.now() - 1000, errors: {} },
     calls = [],
     audio = [];
@@ -33,7 +33,7 @@ test("End closes Chrome and flushes the last partial speech window after login",
     "password",
     true,
     "signed-in",
-    { done: true, chunks: [Buffer.alloc(8192).toString("base64")] },
+    { done: true, chunks: [Buffer.alloc(8192, 1).toString("base64")] },
   ];
   const browser = async (...args) => {
     calls.push(args);
@@ -56,13 +56,17 @@ test("End closes Chrome and flushes the last partial speech window after login",
     account.GOOGLE_ACCOUNT_1_PASSWORD,
   );
   expect(calls.at(-1)).toEqual(["close"]);
-  expect(audio).toHaveLength(1);
-  expect(audio[0].who).toBe("Google Meet");
-  expect(audio[0].wav.length).toBe(8192 + 44);
+  expect(audio).toHaveLength(0);
   expect(s.finished).toBe(true);
 });
 
-async function runMeeting(steps, speech, env = account, speaker) {
+async function runMeeting(
+  steps,
+  speech,
+  env = account,
+  speaker,
+  expectedErrors = {},
+) {
   const s = { start: 0, errors: {}, speaker };
   const browser = mock(async () => {});
   const login = ["email", true, "password", true, "signed-in"];
@@ -135,7 +139,7 @@ async function runMeeting(steps, speech, env = account, speaker) {
     sleep.mockRestore();
     clock.mockRestore();
   }
-  expect(s.errors).toEqual({});
+  expect(s.errors).toEqual(expectedErrors);
   expect(browser.mock.calls.slice(1)).toEqual([
     ["open", location.href],
     ["close"],
@@ -157,8 +161,7 @@ async function mutedDeparture(steps, reason, env = account) {
     state: "Disconnected",
   });
   expect(polls).toEqual([...steps.map(() => false), true]);
-  expect(flush).toHaveBeenCalledTimes(1);
-  expect(flush.mock.calls[0][2].length).toBe(44 + polls.length * 8192);
+  expect(flush).not.toHaveBeenCalled();
 }
 
 test("a new chat leave request ends a muted call without rejoining", async () => {
@@ -256,40 +259,92 @@ test("speaker capture starts at admission and supplies only silent WebRTC interv
   ]);
 });
 
-for (const signal of ["Transcribing", "PCM"]) {
+for (const source of ["WebRTC", "speaker"]) {
   test(
-    signal + " suppresses overlapping captions during the audio batch",
+    source + " flushes a speech tail before departure even if samples stop",
     async () => {
-      const speech = { push: mock(), caption: mock(), end: mock() };
-      const pcm = (sample) => {
-        const data = Buffer.alloc(8192);
-        data.writeInt16LE(sample, 8190);
-        return data.toString("base64");
+      const voice = Buffer.alloc(8192);
+      voice.writeInt16LE(-33, 8190);
+      const quiet = Buffer.alloc(8192);
+      quiet.writeInt16LE(-32, 8190);
+      const batches = [];
+      const speech = bufferSpeech((who, at, wav) =>
+        batches.push({ who, at, pcm: wav.subarray(44), sent: Date.now() }),
+      );
+      const captions = [];
+      speech.caption = (line) => captions.push(line.text);
+      speech.end = mock(speech.end);
+      const speaker = {
+        capture: () => () =>
+          source === "speaker" && Date.now() === 3200 ? voice : Buffer.alloc(0),
       };
-      await runMeeting(
+      const { states } = await runMeeting(
         [
-          { at: 0 },
-          { at: 500, captions: [["Ana", "Keep"]] },
-          { at: 2500, chunks: [pcm(-32)] },
-          { at: 2600, captions: [["Ana", "Overlap"]] },
           {
-            at: 4600,
-            state: signal === "Transcribing" ? signal : undefined,
-            chunks: [pcm(0), pcm(signal === "PCM" ? -33 : 0)],
+            at: 0,
+            state: "Waiting for admission",
+            chunks: [voice.toString("base64")],
           },
-          { at: 5500, captions: [["Ana", "After switch"]], done: true },
+          { at: 500 },
+          {
+            at: 1000,
+            state: "Transcribing",
+            chunks: [quiet.toString("base64")],
+            captions: [["Ana", "Before"]],
+          },
+          { at: 2900 },
+          {
+            at: 3200,
+            chunks: source === "WebRTC" ? [voice.toString("base64")] : [],
+            captions: [["Ana", "Overlap"]],
+          },
+          { at: 4000, chunks: [] },
+          { at: 5500, chunks: [] },
+          { at: 6100 },
+          { at: 9700, captions: [["Ana", "After"]] },
+          { at: 11700 },
+          { at: 15500 },
+          { at: 16000, done: true },
         ],
         speech,
+        account,
+        speaker,
       );
-      expect(speech.caption.mock.calls).toEqual([
-        [{ speaker: "Ana", text: "Keep", at: 2500 }],
-      ]);
-      expect(speech.push.mock.calls.map(([frame]) => frame.at)).toEqual([
-        4088, 4344, 5244,
-      ]);
+      expect(batches).toHaveLength(1);
+      expect(batches[0]).toMatchObject({
+        who: "Google Meet",
+        at: 2944,
+        pcm: voice,
+      });
+      expect(batches[0].sent).toBeLessThanOrEqual(5500);
+      expect(captions).toEqual(["Before", "After"]);
+      expect(states[3]).toBe("Joined · waiting for audio");
+      expect(states[5]).toBe("Transcribing");
+      expect(states[7]).toBe("Joined · waiting for audio");
+      expect(states.at(-1)).toBe("Joined · waiting for audio");
     },
   );
 }
+
+test("a failed speaker leaves WebRTC working and flushes speech on departure", async () => {
+  const batches = [];
+  const speech = bufferSpeech((who, at, wav) => batches.push(wav.subarray(44)));
+  speech.end = mock(speech.end);
+  const direct = Buffer.alloc(8192, 1);
+  const speaker = {
+    capture(onFailure) {
+      onFailure();
+    },
+  };
+  await runMeeting(
+    [{ at: 0 }, { at: 750, chunks: [direct.toString("base64")], done: true }],
+    speech,
+    account,
+    speaker,
+    { playback: "Meet speaker capture failed. Reconnect to restore it." },
+  );
+  expect(batches).toEqual([direct]);
+});
 
 test("captions recover after a notification tone without replaying overlapping words", async () => {
   const speech = { push: mock(), caption: mock(), end: mock() };

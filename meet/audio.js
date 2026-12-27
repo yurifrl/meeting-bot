@@ -1,8 +1,12 @@
 import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 
+function running(child) {
+  return child?.exitCode === null && !child.signalCode;
+}
+
 async function terminate(child) {
-  if (child?.exitCode !== null || child.signalCode) return;
+  if (!running(child)) return;
   const force = setTimeout(() => child.kill("SIGKILL"), 1000);
   try {
     child.kill();
@@ -31,10 +35,11 @@ export async function startSpeaker(onExit, spawn = Bun.spawn) {
     PULSE_SINK: "folio",
   };
   const quiet = { stdin: "ignore", stdout: "ignore", stderr: "ignore" };
-  let daemon, closing, drain, stopCapture;
+  let daemon, closing, drain, stopCapture, attempted;
   // Only the admitted session starts recording its own virtual speaker.
-  function capture() {
-    if (closing || drain) return drain;
+  function capture(onFailure) {
+    if (closing || attempted || !running(daemon)) return drain;
+    attempted = true;
     let recorder;
     try {
       recorder = spawn(
@@ -51,21 +56,34 @@ export async function startSpeaker(onExit, spawn = Bun.spawn) {
       );
     } catch {
       // The browser audio and caption paths remain available.
+      onFailure?.();
       return;
     }
     let pending = Buffer.alloc(0);
+    let lastSample = Date.now();
+    let stopping;
+    function failed() {
+      if (stopping || closing) return;
+      // Exit and pipe closure can race. The final drain joins this same stop.
+      void stopCapture().catch(() => {});
+      if (running(daemon)) onFailure?.();
+    }
     const reading = (async () => {
       for await (const chunk of recorder.stdout) {
         const data = Buffer.concat([pending, chunk]);
+        if (data.length >= 2) lastSample = Date.now();
         // Keep five seconds at 16 kHz and discard only complete samples.
         const excess = (data.length - 160000) & ~1;
         pending = excess > 0 ? Buffer.from(data.subarray(excess)) : data;
       }
-    })().catch(() => {});
-    let stopping;
+    })().then(failed, failed);
     stopCapture = () => (stopping ??= terminate(recorder).then(() => reading));
+    recorder.exited.then(failed, failed);
     drain = async (final = false) => {
       if (final) await stopCapture();
+      // The null sink delivers PCM even during silence. A missing stream
+      // must not hide a failed recorder or delay the Meet polling loop.
+      else if (pending.length < 2 && Date.now() - lastSample >= 5000) failed();
       const pcm = pending.subarray(0, pending.length & ~1);
       pending = Buffer.from(pending.subarray(pcm.length));
       return pcm;
@@ -104,11 +122,7 @@ export async function startSpeaker(onExit, spawn = Bun.spawn) {
       { ...quiet, env: server },
     );
     const deadline = Date.now() + 5000;
-    while (
-      daemon.exitCode === null &&
-      !daemon.signalCode &&
-      Date.now() < deadline
-    ) {
+    while (running(daemon) && Date.now() < deadline) {
       if (existsSync(socket)) {
         const probe = spawn(["pactl", "get-default-sink"], {
           ...quiet,
@@ -118,12 +132,7 @@ export async function startSpeaker(onExit, spawn = Bun.spawn) {
         });
         const sink = await new Response(probe.stdout).text();
         if ((await probe.exited) === 0) {
-          if (
-            sink.trim() !== "folio" ||
-            daemon.exitCode !== null ||
-            daemon.signalCode
-          )
-            break;
+          if (sink.trim() !== "folio" || !running(daemon)) break;
           daemon.exited.then(() => {
             if (!closing) onExit?.();
           });

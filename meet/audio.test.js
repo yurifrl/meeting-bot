@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import { existsSync, statSync, writeFileSync } from "node:fs";
 import { startSpeaker } from "./audio.js";
 
@@ -18,6 +18,29 @@ function pulseProbe(sink = "folio") {
     return { stdout: sink + "\n", exited: Promise.resolve(0) };
   });
   return { daemon, spawn, exit };
+}
+
+function monitorProbe(spawn, stdout) {
+  const done = Promise.withResolvers();
+  let output;
+  const child = {
+    stdout:
+      stdout ??
+      new ReadableStream({
+        start(stream) {
+          output = stream;
+        },
+      }),
+    exitCode: null,
+    exited: done.promise,
+    kill: mock(() => exit(0)),
+  };
+  function exit(code) {
+    child.exitCode = code;
+    done.resolve(code);
+  }
+  spawn.mockReturnValueOnce(child);
+  return { child, output, exit };
 }
 
 test("a private speaker has no hardware discovery or server secrets", async () => {
@@ -78,19 +101,140 @@ test("a failed launch removes its directory without leaking process errors", asy
   expect(existsSync(spawn.mock.calls[0][1].env.HOME)).toBe(false);
 });
 
-test("an unexpected speaker exit signals just its meeting", async () => {
-  const { daemon, spawn, exit } = pulseProbe();
-  const exited = mock();
-  const speaker = await startSpeaker(exited, spawn);
+test.each(["before", "during"])(
+  "a speaker exit %s capture reports only the speaker failure",
+  async (when) => {
+    const { daemon, spawn, exit } = pulseProbe();
+    const exited = mock();
+    const speaker = await startSpeaker(exited, spawn);
+    const failed = mock();
+    const monitor = when === "during" ? monitorProbe(spawn) : null;
+    if (monitor) speaker.capture(failed);
+    try {
+      daemon.exitCode = 1;
+      exit.resolve(1);
+      if (monitor) monitor.output.close();
+      else expect(speaker.capture(failed)).toBeUndefined();
+      await Bun.sleep(0);
+      expect(exited).toHaveBeenCalledTimes(1);
+      expect(failed).not.toHaveBeenCalled();
+    } finally {
+      await speaker.close();
+    }
+    expect(daemon.kill).not.toHaveBeenCalled();
+  },
+);
+
+test("monitor launch failure is reported once without exposing private errors or stopping playback", async () => {
+  const { spawn, daemon } = pulseProbe();
+  const failed = mock();
+  const speaker = await startSpeaker(undefined, spawn);
+  spawn.mockImplementationOnce(() => {
+    throw Error("private details");
+  });
   try {
-    daemon.exitCode = 1;
-    exit.resolve(1);
-    await daemon.exited;
-    expect(exited).toHaveBeenCalledTimes(1);
+    expect(speaker.capture(failed)).toBeUndefined();
+    expect(speaker.capture(failed)).toBeUndefined();
+    expect(failed.mock.calls).toEqual([[]]);
+    expect(spawn).toHaveBeenCalledTimes(3);
+    expect(daemon.kill).not.toHaveBeenCalled();
   } finally {
     await speaker.close();
   }
-  expect(daemon.kill).not.toHaveBeenCalled();
+});
+
+test.each([0, 1])(
+  "unexpected monitor exit %i signals once and preserves buffered PCM",
+  async (code) => {
+    const { spawn } = pulseProbe();
+    const speaker = await startSpeaker(undefined, spawn);
+    const { child, output, exit } = monitorProbe(spawn);
+    const failed = mock();
+    const read = speaker.capture(failed);
+    try {
+      output.enqueue(Buffer.from([1, 2, 3]));
+      exit(code);
+      await child.exited;
+      expect(failed.mock.calls).toEqual([[]]);
+    } finally {
+      output.close();
+      await speaker.close();
+    }
+    expect(await read()).toEqual(Buffer.from([1, 2]));
+    expect(await read()).toHaveLength(0);
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(failed).toHaveBeenCalledTimes(1);
+  },
+);
+
+test.each(["error", "EOF"])(
+  "unexpected monitor stream %s stops only the recorder",
+  async (failure) => {
+    const { spawn, daemon } = pulseProbe();
+    const speaker = await startSpeaker(undefined, spawn);
+    const { child, output } = monitorProbe(spawn);
+    const failed = mock();
+    speaker.capture(failed);
+    try {
+      if (failure === "error") output.error(Error("private details"));
+      else output.close();
+      await Bun.sleep(0);
+      expect(failed.mock.calls).toEqual([[]]);
+      expect(child.kill).toHaveBeenCalledTimes(1);
+      expect(daemon.kill).not.toHaveBeenCalled();
+    } finally {
+      await speaker.close();
+    }
+    expect(child.kill).toHaveBeenCalledTimes(1);
+  },
+);
+
+test("a recorder that never delivers a sample fails without blocking Meet polls", async () => {
+  const { spawn } = pulseProbe();
+  const speaker = await startSpeaker(undefined, spawn);
+  const { child, output } = monitorProbe(spawn);
+  const failed = mock();
+  let now = 0;
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
+  try {
+    const read = speaker.capture(failed);
+    expect(await read()).toHaveLength(0);
+    expect(failed).not.toHaveBeenCalled();
+    now = 6000;
+    expect(await read()).toHaveLength(0);
+    expect(failed.mock.calls).toEqual([[]]);
+    expect(child.kill).toHaveBeenCalledTimes(1);
+  } finally {
+    clock.mockRestore();
+    output.close();
+    await speaker.close();
+  }
+});
+
+test("silent PCM and concurrent final drains are healthy", async () => {
+  const { spawn } = pulseProbe();
+  const speaker = await startSpeaker(undefined, spawn);
+  const { child, output } = monitorProbe(spawn);
+  const failed = mock();
+  let now = 0;
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
+  const read = speaker.capture(failed);
+  try {
+    for (now = 2000; now <= 8000; now += 2000) {
+      output.enqueue(Buffer.alloc(8));
+      await Bun.sleep(0);
+      expect(await read()).toEqual(Buffer.alloc(8));
+    }
+    expect(await read()).toHaveLength(0);
+  } finally {
+    clock.mockRestore();
+    const closing = Promise.all([read(true), speaker.close()]);
+    output.close();
+    await closing;
+  }
+  expect(failed).not.toHaveBeenCalled();
+  expect(child.kill).toHaveBeenCalledTimes(1);
+  expect(existsSync(speaker.env.HOME)).toBe(false);
 });
 
 test("capture reads only this speaker, carries split samples and drains each byte once", async () => {
@@ -104,16 +248,11 @@ test("capture reads only this speaker, carries split samples and drains each byt
     await resume.promise;
     yield Buffer.from([4, 5, 6]);
   }
-  const kill = mock();
-  spawn.mockReturnValueOnce({
-    stdout: chunks(),
-    exitCode: null,
-    exited: Promise.resolve(),
-    kill,
-  });
+  const { child } = monitorProbe(spawn, chunks());
+  const failed = mock();
   try {
     expect(spawn).toHaveBeenCalledTimes(2);
-    const read = speaker.capture();
+    const read = speaker.capture(failed);
     expect(speaker.capture()).toBe(read);
     const [args, { env }] = spawn.mock.calls[2];
     expect(args).toEqual([
@@ -136,27 +275,24 @@ test("capture reads only this speaker, carries split samples and drains each byt
     resume.resolve();
     await speaker.close();
   }
-  expect(kill).toHaveBeenCalledTimes(1);
+  expect(child.kill).toHaveBeenCalledTimes(1);
+  expect(failed).not.toHaveBeenCalled();
 });
 
 test("slow polls retain only five seconds of aligned playback and teardown stops parec", async () => {
   const { spawn, daemon } = pulseProbe();
   const speaker = await startSpeaker(undefined, spawn);
-  const kill = mock();
   const data = Buffer.alloc(160005);
   data.writeInt16LE(1234, 4);
-  spawn.mockReturnValueOnce({
-    stdout: [data],
-    exitCode: null,
-    exited: Promise.resolve(),
-    kill,
-  });
-  const read = speaker.capture();
+  const { child } = monitorProbe(spawn, [data]);
+  const failed = mock();
+  const read = speaker.capture(failed);
   await speaker.close();
   const tail = await read();
   expect(tail).toHaveLength(160000);
   expect(tail.readInt16LE()).toBe(1234);
-  expect(kill).toHaveBeenCalledTimes(1);
+  expect(child.kill).toHaveBeenCalledTimes(1);
+  expect(failed).not.toHaveBeenCalled();
   expect(daemon.kill).toHaveBeenCalledTimes(1);
 });
 
@@ -169,8 +305,9 @@ test.if(process.platform === "linux" && !!Bun.which("pulseaudio"))(
     try {
       second = await startSpeaker();
       expect(first.env.PULSE_SERVER).not.toBe(second.env.PULSE_SERVER);
-      const recording = first.capture();
-      const isolated = second.capture();
+      const failed = mock();
+      const recording = first.capture(failed);
+      const isolated = second.capture(failed);
       await Bun.sleep(400);
       const player = Bun.spawn(
         [
@@ -195,6 +332,7 @@ test.if(process.platform === "linux" && !!Bun.which("pulseaudio"))(
       expect(audio.some((byte) => byte !== 0)).toBe(true);
       expect(silence.length).toBeGreaterThan(0);
       expect(silence.every((byte) => byte === 0)).toBe(true);
+      expect(failed).not.toHaveBeenCalled();
       await first.close();
       const list = (kind) => {
         const result = Bun.spawnSync(["pactl", "list", "short", kind], {

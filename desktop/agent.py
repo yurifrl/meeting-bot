@@ -374,8 +374,8 @@ class Desktop:
 def open_browser(request):
     # Freefall's instant parser handles "the" but rejects "a". Leave
     # compound instructions and navigation to the vision agent.
-    text = re.sub(r"\bopen a (?:web )?browser\b", "open browser", request, flags=re.I)
-    if re.fullmatch(r"(?:abra|abrir) (?:o |um )?navegador[.!?]?", text, re.I):
+    text = re.sub(r"\bopen a (?:web )?browser\b", "open browser", request.rstrip(".!?"), flags=re.I)
+    if re.fullmatch(r"(?:abra|abrir) (?:o |um )?navegador", text, re.I):
         text = "open browser"
     intent = instant.match(text, platform="linux")
     return bool(intent and intent.kind == "open" and intent.text.lower() in ("browser", "netsurf"))

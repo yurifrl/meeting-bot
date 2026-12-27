@@ -62,7 +62,8 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
     async def test_browser_shortcut_is_local_and_idempotent(self):
         screen = Screen()
         with patch.object(agent, "run", screen):
-            for phrase in ["Open a browser", "open the browser", "abra o navegador"]:
+            for phrase in ["Open a browser", "open the browser", "open a browser.",
+                           "open the browser!", "open a browser?", "abra o navegador"]:
                 self.assertEqual(await agent.perform(phrase, None, agent.Desktop()), "done")
             for task in ["open a browser and find recipes", "open https://example.com", "open terminal"]:
                 self.assertEqual(await agent.perform(task, None, agent.Desktop()), "unconfigured")

@@ -52,6 +52,7 @@ export function bufferSpeech(emit) {
     emit(who, b.at, wav(Buffer.concat(b.chunks)));
   }
   return {
+    flush,
     push({ who, pcm, at }) {
       if (!buffers.has(who)) buffers.set(who, { at, size: 0, chunks: [] });
       const b = buffers.get(who);

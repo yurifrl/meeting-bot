@@ -94,6 +94,16 @@ test("leave cancels the active desktop request and a late response stays ignored
   expect(s.freefall.status.state).toBe("off");
 });
 
+test("Whisper can punctuate the greeting without losing the addressed command", async () => {
+  const ask = mock();
+  const session = { admitted: true, freefall: { ask } };
+  await receive(session, "Hey, folio, open a browser.", true);
+  expect(ask).toHaveBeenCalledWith("open a browser.");
+  await receive(session, "Hey, folio, open a browser.");
+  await receive(session, "Hey, Foliobot, open a browser.", true);
+  expect(ask).toHaveBeenCalledTimes(1);
+});
+
 test("Freefall reports missing keys, disabled tools and unverified tasks", async () => {
   const run = mock();
   const disabled = freefallAgent(run, () => false);
