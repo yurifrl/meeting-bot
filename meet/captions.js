@@ -2,6 +2,7 @@
 // caption as words arrive. Wait for a pause before emitting a speech segment.
 export function readCaptions(stop = false) {
   const now = Date.now();
+  const settleMs = 1800;
   const state = (window.folioCaptions ??= {
     rows: new Map(),
     next: 0,
@@ -69,24 +70,41 @@ export function readCaptions(stop = false) {
       }
     }
     if (prior?.speaker === speaker && prior.text === text) continue;
+    // Meet can reuse the same element for another sentence minutes later.
+    // Remember the pause across the partial words of that new sentence.
+    const sameSpeaker = prior?.speaker === speaker;
     state.rows.set(row, {
       speaker,
       text,
       since: now,
-      sent: prior?.speaker === speaker ? prior.sent : "",
+      sent: sameSpeaker ? prior.sent : "",
+      afterPause:
+        sameSpeaker && (prior.afterPause || now - prior.since >= 2 * settleMs),
     });
+  }
+  function unsent(line) {
+    if (!line.sent) return line.text;
+    // Meet may revise punctuation, capitalization or accents on text it
+    // already showed. Compare words, keeping the original text for storage.
+    const words = (s) => [...s.matchAll(/[\p{L}\p{M}\p{N}]+/gu)];
+    const fold = (s) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+    const before = words(line.sent);
+    const current = words(line.text);
+    for (let i = 0; i < before.length; i++) {
+      if (!current[i]) return "";
+      if (fold(before[i][0]) !== fold(current[i][0]))
+        return line.afterPause ? line.text : "";
+    }
+    const next = current[before.length];
+    return next ? line.text.slice(next.index) : "";
   }
   const result = [];
   for (const [node, line] of state.rows) {
     const ended = stop || !rows.includes(node);
-    if (!ended && now - line.since < 1800) continue;
+    if (!ended && now - line.since < settleMs) continue;
     if (ended) state.rows.delete(node);
-    if (line.text === line.sent) continue;
-    // A long utterance may resume in the same row after a pause. Never
-    // replay a command when Meet corrects a previously dispatched phrase.
-    const text = line.text.startsWith(line.sent)
-      ? line.text.slice(line.sent.length).trim()
-      : "";
+    const text = line.text === line.sent ? "" : unsent(line);
+    line.afterPause = false;
     line.sent = line.text;
     if (text) result.push({ speaker: line.speaker, text });
   }

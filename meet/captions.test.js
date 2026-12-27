@@ -87,3 +87,38 @@ test("a replacement caption node cannot replay a spoken command", () => {
   poll(2200);
   expect(poll(4300)).toEqual([{ speaker: "Ana", text: "please" }]);
 });
+
+test("new speech after silence survives reuse of the same speaker row", () => {
+  const { add, poll } = fixture();
+  const line = add("Ana", "Vamos fazer isso.");
+  poll(0);
+  expect(poll(2000)).toEqual([{ speaker: "Ana", text: "Vamos fazer isso." }]);
+  line.innerText = "Hoje";
+  expect(poll(272000)).toEqual([]);
+  line.innerText = "Hoje eu vou abrir o navegador.";
+  expect(poll(273000)).toEqual([]);
+  expect(poll(275000)).toEqual([{ speaker: "Ana", text: line.innerText }]);
+  expect(poll(276000)).toEqual([]);
+  line.innerText = "Pronto";
+  poll(411000);
+  expect(poll(413000)).toEqual([{ speaker: "Ana", text: "Pronto" }]);
+});
+
+test("punctuation changes and partial rewrites never replay earlier commands", () => {
+  const { add, poll } = fixture();
+  const line = add("Ana", "Folio, share screen.");
+  poll(0);
+  expect(poll(2100)).toHaveLength(1);
+  line.innerText = "Fólio share screen!";
+  poll(7000);
+  expect(poll(9100)).toEqual([]);
+  line.innerText = "Folio, share screen. Thank you!";
+  poll(14000);
+  expect(poll(16100)).toEqual([{ speaker: "Ana", text: "Thank you!" }]);
+  line.innerText = "Folio";
+  poll(22000);
+  line.innerText = "Folio, stop sharing.";
+  poll(23000);
+  expect(poll(25500)).toEqual([{ speaker: "Ana", text: line.innerText }]);
+  expect(poll(27000, true)).toEqual([]);
+});
