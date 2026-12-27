@@ -11,7 +11,7 @@ export async function recognize(bytes) {
 export function transcription(
   id,
   onError = (e) => console.error("Speech batch failed", e.message),
-  onSegment,
+  onSpeech,
   query = db,
 ) {
   let chain = Promise.resolve();
@@ -25,33 +25,74 @@ export function transcription(
       .finally(() => pending--);
     return chain;
   }
-  async function save(event, speaker, text, language, at) {
-    const count = await append(query, id, event, speaker, text, language, at);
-    if (count > 0) onSegment?.(text);
+  // Keep transcript rows at Whisper's timestamps. Its decoding windows and
+  // segment boundaries can land in the middle of a single spoken request.
+  const utterances = new Map();
+  const pauseMs = 850;
+  function emit(turn) {
+    if (turn.text && !turn.failed) onSpeech?.(turn.text);
+    turn.text = "";
+    turn.until = null;
   }
-  const buffer = bufferSpeech((who, at, bytes) =>
-    enqueue(async () => {
-      const { segments, language } = await recognize(bytes);
-      for (const [i, seg] of segments.entries()) {
-        await save(
-          JSON.stringify([who, at, i]),
-          who,
-          seg.text,
-          language,
-          Math.round(seg.start * 1000) + at,
-        );
+  const buffer = bufferSpeech((who, at, bytes) => {
+    if (onSpeech && !utterances.has(who)) utterances.set(who, { text: "" });
+    const turn = utterances.get(who);
+    const queued = enqueue(async () => {
+      try {
+        const { segments, language } = await recognize(bytes);
+        for (const [i, seg] of segments.entries()) {
+          const start = at + Math.round(seg.start * 1000);
+          const count = await append(
+            query,
+            id,
+            JSON.stringify([who, at, i]),
+            who,
+            seg.text,
+            language,
+            start,
+          );
+          if (!turn || !count || turn.failed) continue;
+          if (turn.until != null && start - turn.until >= pauseMs) emit(turn);
+          turn.text += (turn.text ? " " : "") + seg.text;
+          turn.until = at + Math.round((seg.end ?? seg.start) * 1000);
+          // Discard an overlong continuous transmission instead of forwarding
+          // a truncated request. Continue saving every row to the transcript.
+          if (turn.text.length > 4096) turn.failed = true;
+        }
+        if (
+          turn?.until != null &&
+          at + (bytes.length - 44) / 32 - turn.until >= pauseMs
+        )
+          emit(turn);
+      } catch (error) {
+        if (turn) turn.failed = true;
+        throw error;
       }
-    }),
-  );
+    });
+    if (turn && !queued) turn.failed = true;
+  });
+  function flush(who) {
+    buffer.flush(who);
+    const turn = utterances.get(who);
+    if (!turn) return;
+    utterances.delete(who);
+    // Even an exact five-second window can be followed by a quiet poll.
+    chain = chain.then(() => emit(turn)).catch(onError);
+    return chain;
+  }
   return {
     push: buffer.push,
-    flush: buffer.flush,
+    flush,
     caption({ speaker, text, at }) {
       const event = JSON.stringify(["caption", at, speaker]);
-      return enqueue(() => save(event, speaker, text, null, at));
+      return enqueue(async () => {
+        if (await append(query, id, event, speaker, text, null, at))
+          onSpeech?.(text);
+      });
     },
     end() {
       buffer.end();
+      for (const who of utterances.keys()) flush(who);
       return chain;
     },
   };

@@ -75,3 +75,102 @@ test("Whisper retains its timestamps and skips actions for duplicate rows", asyn
     recognize.mockRestore();
   }
 });
+
+test("speech split across Whisper segments and five-second windows arrives once at silence", async () => {
+  const decode = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(
+      Response.json({
+        language: "en",
+        segments: [
+          { text: "Folio,", start: 4.1, end: 4.5 },
+          { text: "leave", start: 4.6, end: 5 },
+        ],
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        language: "en",
+        segments: [{ text: "the browser open", start: 0, end: 0.85 }],
+      }),
+    );
+  const saved = Promise.withResolvers();
+  const query = mock(async () => {
+    if (query.mock.calls.length === 2) saved.resolve();
+    return { count: 1 };
+  });
+  const send = mock();
+  const speech = transcription("meeting", mock(), send, query);
+  try {
+    const who = "Google Meet";
+    speech.push({ who, at: 0, pcm: Buffer.alloc(160000) });
+    await saved.promise;
+    await Bun.sleep(0);
+    expect(send).not.toHaveBeenCalled();
+    speech.push({ who, at: 5000, pcm: Buffer.alloc(32000) });
+    await speech.flush(who);
+    speech.flush(who);
+    await speech.end();
+    expect(query.mock.calls.map((call) => call[5])).toEqual([4100, 4600, 5000]);
+    expect(send.mock.calls).toEqual([["Folio, leave the browser open"]]);
+  } finally {
+    decode.mockRestore();
+  }
+});
+
+test("a gap inside one window and silence at its exact end separate utterances", async () => {
+  const decode = spyOn(globalThis, "fetch").mockResolvedValue(
+    Response.json({
+      language: "en",
+      segments: [
+        { text: "Hello", start: 0, end: 2 },
+        { text: "Folio, take notes", start: 3.5, end: 5 },
+      ],
+    }),
+  );
+  const send = mock();
+  const speech = transcription("meeting", mock(), send, async () => ({
+    count: 1,
+  }));
+  try {
+    speech.push({ who: "A", at: 0, pcm: Buffer.alloc(160000) });
+    await speech.flush("A");
+    expect(send.mock.calls).toEqual([["Hello"], ["Folio, take notes"]]);
+  } finally {
+    decode.mockRestore();
+  }
+});
+
+test("a failed audio write discards the partial utterance and preserves the next one", async () => {
+  const decode = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(
+      Response.json({
+        language: "en",
+        segments: [
+          { text: "Folio, leave", start: 0, end: 0.4 },
+          { text: "it open", start: 0.5, end: 0.8 },
+        ],
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        language: "en",
+        segments: [{ text: "Next", start: 0, end: 1 }],
+      }),
+    );
+  const query = mock(async () => ({ count: 1 }))
+    .mockResolvedValueOnce({ count: 1 })
+    .mockRejectedValueOnce(Error("DB unavailable"));
+  const send = mock();
+  const error = mock();
+  const speech = transcription("meeting", error, send, query);
+  try {
+    speech.push({ who: "A", at: 0, pcm: Buffer.alloc(32000) });
+    speech.flush("A");
+    speech.push({ who: "A", at: 3000, pcm: Buffer.alloc(32000) });
+    await speech.end();
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls).toEqual([["Next"]]);
+  } finally {
+    decode.mockRestore();
+  }
+});

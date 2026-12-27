@@ -5,6 +5,7 @@ import io
 import json
 import sys
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from freefall.commands import Command
@@ -169,6 +170,18 @@ class SwayTest(unittest.IsolatedAsyncioTestCase):
         self.fail(f"Expected {app_id} to open, found {running}")
 
     async def test_real_display(self):
+        # Only this synthetic, offline session saves evidence for the CI job.
+        evidence = Path("/tmp/folio-frames")
+        evidence.mkdir(mode=0o700, exist_ok=True)
+
+        class Capture(agent.Desktop):
+            async def execute(self, cmd, frame):
+                result = await super().execute(cmd, frame)
+                (evidence / f"{self.actions}-{cmd.verb}.jpg").write_bytes(
+                    self.ring.newest().jpeg
+                )
+                return result
+
         await self.wait_for_app("mousepad")
         desktop = agent.Desktop()
         model = Model('press ctrl+end\npress return\ntype "Freefall checked"\npress ctrl+s\n',
@@ -179,8 +192,10 @@ class SwayTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(call["images"] == 1 for call in model.calls))
         self.assertTrue(desktop.ring.newest().jpeg.startswith(b"\xff\xd8"))
         model = Model('press win\ntype "Calculator"\npress return\n', 'done "Opened"\n')
-        self.assertEqual(await agent.perform("Open the calculator", model, agent.Desktop()), "done")
+        (evidence / "0-document.jpg").write_bytes(desktop.ring.newest().jpeg)
+        self.assertEqual(await agent.perform("Open the calculator", model, Capture()), "done")
         await self.wait_for_app("galculator")
+        (evidence / "4-window.png").write_bytes(await agent.run("grim", "-t", "png", "-"))
 
 
 if __name__ == "__main__":

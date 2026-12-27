@@ -13,7 +13,7 @@ The browser adapter recognizes English and Brazilian Portuguese controls. Change
 
 ## Meeting tools and Freefall
 
-In the authenticated Kubernetes deployment, any participant can address Folio. Send `@Folio` followed by your request or say “Hey Folio” and the request together. Ask in your own words. If Whisper misses the name or splits the request across segments, send a chat message.
+In the authenticated Kubernetes deployment, any participant can address Folio. Send `@Folio` followed by your request or say “Hey Folio” and the request together. Ask in your own words. The Listener keeps the original transcript timestamps and groups consecutive audio segments until a pause before forwarding speech. If Whisper misses the name, send a chat message.
 
 ### Computer use
 

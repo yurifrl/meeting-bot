@@ -58,6 +58,8 @@ COPY <<'EOF' /opt/folio/fuzzel.ini
 [main]
 launch-prefix=/usr/bin/env -u XDG_DATA_HOME -u XDG_DATA_DIRS
 layer=overlay
+# The Wayland seat can briefly lose focus between virtual input devices.
+exit-on-keyboard-focus-loss=no
 prompt="Apps  "
 font=DejaVu Sans:size=12
 icons-enabled=no

@@ -17,7 +17,7 @@ class Speech(BaseHTTPRequestHandler):
             segments, info = model.transcribe(io.BytesIO(self.rfile.read(size)),
                                                beam_size=2, vad_filter=True)
             result = dict(language=info.language, segments=[
-                dict(start=s.start, text=s.text.strip()) for s in segments])
+                dict(start=s.start, end=s.end, text=s.text.strip()) for s in segments])
         except Exception:
             return self.send_error(422)
         self.send_response(200)
