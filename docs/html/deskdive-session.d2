@@ -1,0 +1,67 @@
+layout: sequence
+
+app: Folio API
+listen: botd listen
+meet: Google Meet
+present: botd present
+desk: desktopd
+dd: DeskDive
+
+create: 1  •  One transaction creates the workspace and two independent role requests {
+  shape: edge-group
+  app -> app: Save meeting, documents and desired roles
+  app -> desk: Start one private desktop pod
+  app -> listen: Lease listener slot + account A
+  app -> present: Lease presenter slot + account B
+  listen -> meet: Join with isolated Chrome A
+  present -> meet: Join with isolated Chrome B
+}
+
+audio: 2  •  Each role starts as soon as Meet admits it {
+  shape: edge-group
+  meet -> listen: Incoming WebRTC audio
+  listen -> listen: Send five-second WAV batches to Whisper
+  listen -> app: Append final text with a stable event ID
+  app -> present: Assigned pod address, identity and grant
+  present -> desk: Connect with mTLS and a scoped grant
+  desk -> desk: Check tenant, meeting, generation and pod UID
+  desk -> present: Ready + driver mode
+}
+
+voice: 3a  •  Voice mode uses the presenter's own audio {
+  shape: edge-group
+  meet -> present: Remote audio mix
+  present -> desk: FeedMicrophone stream
+  desk -> dd: Virtual mic via PulseAudio
+}
+
+tools: 3b  •  Alternative MCP mode uses explicit tool calls {
+  shape: edge-group
+  present -> desk: Observe with a request ID
+  desk -> dd: desktop_observe over local stdio
+  dd -> desk: Image
+  desk -> present: Snapshot + observation ID
+  present -> desk: Click on that observation
+  desk -> dd: desktop_act
+  dd -> desk: Result or review required
+  desk -> present: Report outcome and pause on review
+}
+
+pixels: 4  •  Presentation is a separate media path to validate {
+  shape: edge-group
+  app -> desk: Open a private view-only WebSocket
+  desk -> app: Return screen updates
+  app -> present: Render in a dedicated viewer tab
+  present -> meet: Request Present a tab
+  meet -> present: Confirm the share or report it blocked
+}
+
+end: 5  •  End closes each role independently {
+  shape: edge-group
+  app -> present: Stop sharing and leave
+  app -> listen: Leave and flush remaining speech
+  listen -> app: Final transcript events
+  desk -> app: Finish board synchronization
+  app -> desk: Revoke access and delete pod by UID
+  app -> app: Retain transcript, notes and canvas
+}

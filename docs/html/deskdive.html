@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Folio · DeskDive architecture</title>
+  <script src="deskdive-data.js"></script>
+  <script async src="https://cdn.tailwindcss.com?plugins=typography"></script>
+  <style>
+    :root {
+      --paper:#f6f5f1; --ink:#1c2c33; --mute:#51646b; --line:#d8dfdd;
+      --blue:#2054b8; --rust:#ab4218; --green:#006b57;
+      --mono:ui-monospace,"SFMono-Regular",Consolas,monospace;
+      font-family: -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+      color:var(--ink); background:var(--paper); color-scheme:light;
+    }
+    * {box-sizing:border-box}
+    body,h1,h2,h3,p,ol,ul {margin:0}
+    body {font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+    main {max-width:1380px; width:94%; margin:auto; padding:25px 0 50px}
+    button,summary,a {cursor:pointer}
+    button {color:inherit; font:inherit; border:0; background:transparent}
+    main a {color:var(--blue); text-decoration:underline; text-underline-offset:3px}
+    button:focus-visible,summary:focus-visible,a:focus-visible {outline:3px solid #3776cc; outline-offset:3px}
+    .top,.controls,.brand,.scale,.steps,.route,footer,.counter,.legend {display:flex;align-items:center}
+    .top,.controls,footer {justify-content:space-between; gap:14px; flex-wrap:wrap}
+    .brand {gap:12px}
+    .eyebrow {font:600 11px/1.3 var(--mono); letter-spacing:.1em; text-transform:uppercase; color:var(--mute)}
+    .brand b {font:600 20px/1.1 Georgia,serif; letter-spacing:-.7px}
+    .brand .eyebrow {border-left:1px solid #afbcba; padding-left:12px}
+    main h1 {font:normal clamp(32px,3.25vw,49px)/1.08 Georgia,serif;letter-spacing:-.037em;margin:.33em 0 .2em}
+    .intro {font-size:16px;color:var(--mute);max-width:780px;text-wrap:pretty}
+    .scale {gap:22px; padding:12px 16px; border:1px solid var(--line); border-radius:12px; background:#fff}
+    .scale label,.stat span {display:block;font-size:12px;line-height:1.3; color:var(--mute)}
+    .counter {gap:9px;margin-top:5px;justify-content:space-between}
+    .counter button {border:1px solid #c4d0ce;border-radius:6px;width:26px;height:26px;font-size:19px;line-height:1}
+    .counter button:hover {background:var(--paper)}
+    .stat {border-left:1px solid var(--line);padding-left:18px}
+    .scale output {font:600 22px/1.3 var(--mono);display:block; min-width:29px}
+    .stat output {margin-top:4px}
+    .counter output {text-align:center}
+    .counter button:disabled {opacity:.28;cursor:default}
+    .controls {margin:23px 0 12px}
+    .steps {gap:4px;flex-wrap:wrap}
+    .steps button {font-size:14px;font-weight:520;color:#43555d;padding:7px 13px;border-radius:7px}
+    .steps button:hover {background:#e7e8e4}
+    .steps button[aria-pressed="true"] {background:var(--focus);color:white}
+    .legend {gap:15px;font-size:12px;color:#3b5056; flex-wrap:wrap}
+    .legend span {display:flex;align-items:center;gap:6px}
+    .legend i {display:block; width:16px;height:3px;border-radius:2px;background:var(--route)}
+    .sheet {background:#fff;border:1px solid #cfd9d5;border-radius:16px; overflow:hidden;box-shadow:0 2px 8px #223a4310}
+    #map {width:100%;height:auto;display:block;background:radial-gradient(#e3e9e7 .8px,transparent 1px) 0 0 / 16px 16px}
+    #map .node {cursor:pointer}
+    #map .node:hover .face {stroke-width:2.5}
+    #map .node,#map .edge {transition:opacity .18s}
+    #map .quiet {opacity:.28}
+    #map .quiet:hover {opacity:.9}
+    .mobile {display:none}
+    .route {border-top:1px solid var(--line);padding:14px 24px;gap:10px;flex-wrap:wrap;color:var(--focus);font-size:14px;font-weight:550}
+    .route b {font:500 18px/1 var(--mono)}
+    article {padding:28px 5px 25px}
+    main h2 {font:normal clamp(25px,2.1vw,33px)/1.22 Georgia,serif;letter-spacing:-.02em}
+    article>p {margin:7px 0 20px;max-width:940px;color:#43565b}
+    .compare {display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:14px}
+    .compare section {background:white;padding:18px;border:1px solid var(--line);border-radius:10px}
+    .facts {display:grid;grid-template-columns:repeat(3,1fr);gap:26px}
+    main h3 {font-size:16px;font-weight:650;margin-bottom:5px}
+    .facts section {border-top:2px solid var(--focus);padding-top:13px}
+    .facts p,details p,details li {font-size:15px;color:#40535a;line-height:1.55}
+    details {padding:16px 5px;border-top:1px solid #cbd4d0}
+    summary {font-weight:600}
+    details p,details ol {margin:10px 0}
+    details ol {padding-left:23px;list-style:decimal}
+    details li {margin:5px 0}
+    details a {display:inline-block}
+    code,pre {font:13px/1.6 var(--mono)}
+    code {color:#21394a;background:#e8edea;padding:2px 4px;border-radius:4px}
+    main pre {font:13px/1.6 var(--mono);background:#192c34;color:#eff4ef; padding:18px;border-radius:11px;white-space:pre-wrap;overflow-wrap:anywhere}
+    footer {padding-top:20px; color:var(--mute); font-size:13px; border-top:1px solid #cbd4d0}
+    .proof {font-size:13px;line-height:1.45;margin:11px 4px 0;color:#61391e}
+    .proof strong {color:#8b380f}
+    @media(max-width:1130px) {
+      .scale {padding:9px 12px;gap:14px}
+      .intro {max-width:570px}
+      .steps button {font-size:13px;padding:7px 9px}
+      .controls {gap:10px;margin-top:17px}
+    }
+    @media(max-width:850px) {
+      .facts,.compare {grid-template-columns:1fr; gap:14px}
+      .scale {width:100%;justify-content:space-between}
+      .stat {padding-left:12px}
+      .scale output {font-size:18px}
+      .intro {max-width:100%}
+      main {max-width:700px; width:92%;padding-top:16px}
+      #map,.legend {display:none}
+      .mobile {display:grid;gap:12px;padding:15px}
+      .mobile section {background:var(--shade);border-radius:10px;padding:13px 15px;border-left:3px solid var(--accent)}
+      .mobile p {font-size:14px;color:#32474d}
+      .mobile strong {font-weight:650;display:block;color:var(--accent);margin-bottom:4px}
+      .mobile .quiet {display:none}
+      .route {padding:14px;font-size:13px;gap:7px}
+      .brand .eyebrow {font-size:10px}
+      article {padding:22px 1px}
+      .steps {display:grid;grid-template-columns:repeat(3,1fr);width:100%;gap:5px}
+      .steps button {padding:9px 2px;border:1px solid var(--line);font-size:13px}
+      .scale {gap:9px}
+      .stat span,.scale label {font-size:11px}
+    }
+    @media print {
+      @page {size:A4 landscape;margin:10mm}
+      :root {background:#fff}
+      main {width:100%;padding:0}
+      .steps,.counter button,details,footer,article,.mobile {display:none}
+      #map {display:block}
+      main h1 {font-size:30px}
+      .controls {margin:7px 0}
+      .sheet {break-inside:avoid;box-shadow:none}
+      .route {padding:9px 20px}
+      .proof {font-size:12px;margin-top:7px}
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header class="top flex flex-wrap items-center justify-between">
+    <div>
+      <div class="brand flex items-center">
+        <svg width="25" height="25" viewBox="0 0 28 28" aria-hidden="true">
+          <rect x="1" y="1" width="26" height="26" rx="7" fill="#163a39"/>
+          <path d="M8 20V8h12M8 14h9" fill="none" stroke="#f9f7ec" stroke-width="2.5" stroke-linecap="round"/>
+          <circle cx="19.5" cy="19.5" r="2.5" fill="#f39b6d"/>
+        </svg>
+        <b>Folio</b><span class="eyebrow">Proposed architecture · Kubernetes</span>
+      </div>
+      <h1>One meeting, two independent bots</h1>
+      <p class="intro">One Rust binary handles calls across tenants. A second runs inside each Linux desktop.</p>
+    </div>
+    <section class="scale" aria-label="Illustrative concurrency, up to the chart quota of eight desktops">
+      <div>
+        <label for="calls">Meetings (1–8)</label>
+        <div class="counter">
+          <button id="minus" aria-label="One fewer meeting">−</button>
+          <output id="calls">3</output>
+          <button id="plus" aria-label="One more meeting">+</button>
+        </div>
+      </div>
+      <div class="stat"><span>Meet sessions</span><output id="sessions">6</output></div>
+      <div class="stat"><span>Desktop pods</span><output id="pods">3</output></div>
+    </section>
+  </header>
+  <div class="controls flex flex-wrap items-center justify-between">
+    <nav class="steps" aria-label="Highlight a path"></nav>
+    <div class="legend flex items-center">
+      <span><i style="--route:var(--blue)"></i>Transcript</span>
+      <span><i style="--route:var(--rust)"></i>Desktop control</span>
+      <span><i style="--route:var(--green)"></i>Screen</span>
+    </div>
+  </div>
+  <div class="sheet">
+    <svg id="map" viewBox="0 0 1288 642" role="img" aria-labelledby="map-title map-caption">
+      <title id="map-title">Proposed Folio architecture for one active meeting</title>
+      <desc id="map-caption">Two bots independently join Google Meet. One sends incoming audio to Whisper. The other calls desktopd in a single Linux pod via authenticated gRPC. An operator and the presenter see that display through different viewer sessions.</desc>
+    </svg>
+    <div class="mobile"></div>
+    <div class="route"></div>
+  </div>
+  <p class="proof"><strong>Needs a live test</strong> · Can headless Chrome B publish just its viewer tab as a native Meet presentation? The operator can still open the desktop if sharing is blocked.</p>
+  <article aria-live="polite" aria-atomic="true">
+    <h2></h2><p></p><div class="facts"></div>
+  </article>
+  <div id="extra"></div>
+  <footer>
+    <span>Per meeting · Two admitted bot roles and one desktop pod. Eight pods is the chart quota.</span>
+    <a href="deskdive-session.svg" target="_blank" rel="noopener">Open the lifecycle diagram ↗</a>
+  </footer>
+  <noscript>Open <a href="deskdive-session.svg">the lifecycle diagram</a> to view the architecture without JavaScript.</noscript>
+</main>
+<script>
+  const $ = selector => document.querySelector(selector);
+  const data = window.DATA.deskdive;
+  const colors = {
+    ink: ["#243942", "#fff", "#9caeae"],
+    blue: ["#1e50ac", "#eff5ff", "#92b0ee"],
+    rust: ["#9c3812", "#fff2e9", "#edab86"],
+    green: ["#006650", "#e9f7f1", "#87c0b1"],
+  };
+  const icons = {
+    web: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M7 6.5h.01M10 6.5h.01"/>',
+    db: '<ellipse cx="12" cy="5.5" rx="8" ry="3.5"/><path d="M4 5.5v13a8 3.5 0 0 0 16 0v-13M4 12a8 3.5 0 0 0 16 0"/>',
+    box: '<path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5"/>',
+    wave: '<path d="M2 10v4m4-8v12m4-15v18m4-15v12m4-10v8m4-6v4"/>',
+    monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4M7 21h10"/>',
+    person: '<circle cx="12" cy="7" r="4"/><path d="M4 21v-2a8 5 0 0 1 16 0v2"/>',
+    key: '<circle cx="8" cy="14" r="5"/><path d="m12 11 9-9m-4 4 3 3m-6 0 3 3"/>',
+    meet: '<rect x="2" y="5" width="13" height="14" rx="3"/><path d="m15 10 7-4v12l-7-4"/>',
+    terminal: '<rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/>',
+  };
+  function icon(key, x, y, color, size = 23) {
+    return `<svg x="${x}" y="${y}" width="${size}" height="${size}" viewBox="0 0 24 24"
+        fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${icons[key]}</svg>`;
+  }
+  function participants() {
+    return `<g class="node" data-id="meet" data-flow="join">
+      ${rect(24,186,246,298,"#f7f9f9","#9caeae",14,'class="face"')}
+      ${icon("meet",42,203,"#243942")}
+      ${label(75,222,"Google Meet",21,"#243942",630)}
+      ${rect(41,237,212,49,"#e3edff","none",9)}
+      ${icon("wave",54,250,colors.blue[0],20)}
+      ${label(86,267,"Listener",17,colors.blue[0],600)}
+      ${label(44,319,"Same meeting link",15,"#33484f",570)}
+      ${label(44,342,"Separate bot accounts",15)}
+      ${rect(41,369,212,57,"#ffeadc","none",9)}
+      ${icon("monitor",54,388,colors.rust[0],20)}
+      ${label(86,404,"Presenter",17,colors.rust[0],600)}
+      ${label(45,460,"Shared screen",15,colors.green[0],600)}
+    </g>`;
+  }
+  const label = (x,y,text,size=15,color="#364f57",weight=450,extra="") =>
+    `<text x="${x}" y="${y}" font-size="${size}" fill="${color}" font-weight="${weight}" ${extra}>${text}</text>`;
+  const tag = (x,y,text,color) => label(x,y,text,11.5,color,600,'style="font-family:var(--mono);letter-spacing:1px"');
+  const rect = (x,y,w,h,fill,stroke="none",r=12,attr="") =>
+    `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" fill="${fill}" stroke="${stroke}" stroke-width="1.4" ${attr}/>`;
+  function card([id,x,y,w,h,symbol,title,caption,tone,target]) {
+    const [color,shade,stroke] = colors[tone];
+    const inset = data.labels[id] ? 26 : 0;
+    return `<g data-id="${id}" class="node" data-flow="${target}">
+      ${rect(x,y,w,h,shade,stroke,13,'class="face"')}
+      ${inset ? tag(x+20,y+26,data.labels[id],color) : ""}
+      ${icon(symbol,x+19,y+19+inset,color)}
+      ${label(x+53,y+38+inset,title,21,color,630)}
+      ${label(x+20,y+65+inset,caption,15)}
+    </g>`;
+  }
+  function edge([id,tone,d,caption,x,y,both]) {
+    const c = colors[tone][0];
+    const arrow = `url(#tip-${tone})`;
+    return `<g class="edge" data-id="${id}">
+      <path d="${d}" fill="none" stroke="#fff" stroke-width="9"/>
+      <path d="${d}" fill="none" stroke="${c}" stroke-width="2" ${both ? `marker-start="${arrow}"` : ""}
+        marker-end="${arrow}" stroke-linecap="round"/>
+      ${caption ? label(x,y,caption,14,c,560,'text-anchor="middle" stroke="#fff" stroke-width="6" paint-order="stroke"') : ""}
+    </g>`;
+  }
+  function desktop() {
+    return `<g class="node" data-id="desk" data-flow="control">
+      ${rect(914,339,314,277,"#fff9f2","#d8996c",14,'class="face" stroke-dasharray="6 3"')}
+      ${tag(933,365,"1 LINUX POD / MEETING","#8d4118")}
+      ${icon("terminal",933,385,colors.rust[0])}
+      ${label(966,404,"desktopd",22,colors.rust[0],650)}
+      ${label(934,429,"Rust · private gRPC server",15)}
+      <path d="M944 442v76m0-57h14m-14 57h14" stroke="#ad663f" stroke-width="1.6" fill="none"/>
+      ${label(964,468,"DeskDive",17,"#243942",650)}
+      ${label(964,489,"Local MCP or voice session",14)}
+      ${label(964,525,"Xvfb + Openbox",17,"#243942",650)}
+      ${rect(930,544,282,54,"#e6f5ed","#b2d8ca",8)}
+      ${icon("monitor",945,560,colors.green[0],21)}
+      ${label(976,577,"Desktop stream",16,colors.green[0],600)}
+    </g>`;
+  }
+  const heads = Object.entries(colors).map(([name,[ink]]) =>
+    `<marker id="tip-${name}" viewBox="0 0 10 10" markerWidth="5.5" markerHeight="5.5"
+      refX="9" refY="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="${ink}"/></marker>`);
+  $("#map").insertAdjacentHTML("beforeend",
+    `<defs>${heads.join("")}</defs>${data.edges.map(edge).join("")}${data.nodes.map(card).join("")}${participants()}${desktop()}`);
+  const entries = Object.entries(data.flows);
+  $(".steps").innerHTML = entries.map(([id,f]) =>
+    `<button data-flow="${id}" type="button">${f.name}</button>`).join("");
+  $(".mobile").innerHTML = data.mobile.map(([id,tone,title,detail]) =>
+    `<section data-id="${id}" style="--accent:${colors[tone][0]};--shade:${colors[tone][1]}"><strong>${title}</strong><p>${detail}</p></section>`).join("");
+  $("#extra").innerHTML = data.sections.map(([title,body]) =>
+    `<details><summary>${title}</summary>${body}</details>`).join("");
+  function setFocus(id) {
+    const mode = data.flows[id];
+    document.documentElement.style.setProperty("--focus",colors[mode.color][0]);
+    document.querySelectorAll(".steps button").forEach(b => b.setAttribute("aria-pressed", b.dataset.flow === id));
+    document.querySelectorAll("[data-id]").forEach(n => {
+      const active = n.classList.contains("edge") ? mode.edges : mode.nodes;
+      n.classList.toggle("quiet", !!active && !active.split(" ").includes(n.dataset.id));
+    });
+    $(".route").innerHTML = mode.path.map(p => `<span>${p}</span>`).join('<b aria-hidden="true">→</b>');
+    $("article h2").textContent = mode.title;
+    $("article>p").textContent = mode.summary;
+    $(".facts").innerHTML = mode.facts.map(([title,copy]) =>
+      `<section><h3>${title}</h3><p>${copy}</p></section>`).join("");
+  }
+  function loadFlow() {
+    const id = location.hash.slice(1);
+    setFocus(Object.hasOwn(data.flows,id) ? id : "overview");
+  }
+  document.querySelectorAll("[data-flow]").forEach(n =>
+    n.addEventListener("click", () => { location.hash = n.dataset.flow; }));
+  window.addEventListener("hashchange", loadFlow);
+  loadFlow();
+
+  function scale(delta) {
+    const count = Number($("#calls").value) + delta;
+    $("#calls").value = count;
+    $("#sessions").value = count * 2;
+    $("#pods").value = count;
+    $("#minus").disabled = count <= 1;
+    $("#plus").disabled = count >= 8;
+  }
+  $("#minus").onclick = () => scale(-1);
+  $("#plus").onclick = () => scale(1);
+  scale(0);
+</script>
+</body>
+</html>

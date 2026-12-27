@@ -1,0 +1,85 @@
+// Design sketch for the private botd present -> desktopd boundary.
+// This is not an API exposed by DeskDive. desktopd is the MCP client.
+syntax = "proto3";
+package folio.desktop.v1;
+
+// Require mTLS and a signed grant in authorization metadata on both RPCs.
+// Validate the subject, audience, tenant, meeting, presenter lease generation,
+// active pod UID, scope and expiry against the live assignment. Never choose a
+// desktop from a caller-supplied address. Cancel streams on expiry or revocation.
+service Desktop {
+  // One active writer. Bind the mode when the pod starts.
+  rpc Control(stream Request) returns (stream Event);
+  // Voice mode only. A separate stream keeps audio out of the MCP protocol.
+  rpc FeedMicrophone(stream AudioFrame) returns (AudioReceipt);
+}
+
+message Request {
+  // Unique within this assignment. A retry returns the previous outcome.
+  // An ambiguous result requires a fresh observation, never a blind replay.
+  string request_id = 1;
+  oneof operation {
+    Status status = 2;
+    Observe observe = 3;
+    Click click = 4;
+    Stop stop = 5;
+  }
+}
+
+message Status {}
+message Observe {}
+message Stop {}
+
+message Click {
+  // Issued by this session's Observe. Invalidate on change or takeover.
+  string observation_id = 1;
+  // Normalized, finite coordinates in [0, 1]. One left click.
+  float x = 2;
+  float y = 3;
+}
+
+message Event {
+  string request_id = 1;
+  oneof outcome {
+    State state = 2;
+    Observation observation = 3;
+  }
+}
+
+message State {
+  enum Mode {
+    MODE_UNSPECIFIED = 0;
+    MCP = 1;
+    VOICE = 2;
+  }
+  enum Phase {
+    PHASE_UNSPECIFIED = 0;
+    READY = 1;
+    APPLIED = 2;
+    REVIEW_REQUIRED = 3;
+    OPERATOR_CONTROL = 4;
+    STOPPED = 5;
+    STALE_OBSERVATION = 6;
+    OUTCOME_UNKNOWN = 7;
+  }
+  Mode mode = 1;
+  Phase phase = 2;
+}
+
+message Observation {
+  string observation_id = 1;
+  bytes image = 2; // Bounded still for a tool call. Screen sharing uses screen streaming.
+  string media_type = 3;
+}
+
+message AudioFrame {
+  // Sequence numbers reset with the stream. Surface gaps and discard late audio.
+  uint64 sequence = 1;
+  uint64 offset_ms = 2;
+  bytes pcm_s16le = 3; // 16 kHz mono from this presenter's remote tracks only.
+}
+
+message AudioReceipt {
+  uint64 frames_accepted = 1;
+  uint64 frames_dropped = 2;
+}
