@@ -1,8 +1,9 @@
-import { expect, mock, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import { runInNewContext } from "node:vm";
 import { readChat } from "./chat.js";
 import { freefallAgent } from "./freefall.js";
-import { receive, runTool } from "./tools.js";
+import { installTools, receive, runTool } from "./tools.js";
+import { presentationController } from "./presentation.js";
 import { presenter, openSource } from "./presenter.js";
 
 test("Meet chat sends new addressed messages once and ignores history and rerenders", () => {
@@ -104,6 +105,88 @@ test("Whisper can punctuate the greeting without losing the addressed command", 
   expect(ask).toHaveBeenCalledTimes(1);
 });
 
+function coldMeeting() {
+  const s = { id: "room" };
+  const events = [];
+  const pool = {
+    phase: "stopped",
+    state: () => pool.phase,
+    async start(id, meet) {
+      events.push(["start", id, meet]);
+      pool.phase = "starting";
+    },
+    freefallEnabled: () => true,
+    async freefall(id, task) {
+      events.push(["task", id, task]);
+      return { status: "done", actions: 1 };
+    },
+  };
+  installTools(s, "abc-defg-hij", async () => events.push("browser"), pool);
+  return { s, pool, events };
+}
+
+test("only admitted requests start a desktop and Freefall shares that cold start", async () => {
+  const { s, pool, events } = coldMeeting();
+  await receive(s, "@Folio start desktop");
+  expect(await runTool(s, "start_desktop")).toBe(false);
+  s.admitted = true;
+  expect(await receive(s, "@Folio stop sharing")).toBe(true);
+  expect(events).toEqual([]);
+  let now = 100_000;
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
+  const sleep = spyOn(Bun, "sleep").mockImplementation(async () => {
+    now += 10_000;
+    if (now >= 150_000) pool.phase = "ready";
+  });
+  try {
+    const task = receive(s, "@Folio open a browser");
+    expect(await receive(s, "@Folio iniciar desktop")).toBe(true);
+    await task;
+    expect(await receive(s, "Folio, start desktop.", true)).toBe(true);
+    expect(events).toEqual([
+      ["start", "room", true],
+      ["task", "room", "open a browser"],
+    ]);
+    expect(s.presentation.status.state).toBe("idle");
+  } finally {
+    sleep.mockRestore();
+    clock.mockRestore();
+  }
+});
+
+test("an explicit start works with Freefall off and never shares the desktop", async () => {
+  const { s, pool, events } = coldMeeting();
+  s.admitted = true;
+  pool.freefallEnabled = () => false;
+  await receive(s, "@Folio open a browser");
+  expect(events).toEqual([]);
+  const started = receive(s, "@Folio start desktop");
+  pool.phase = "ready";
+  expect(await started).toBe(true);
+  expect(events).toEqual([["start", "room", true]]);
+  expect(s.presentation.status.state).toBe("idle");
+});
+
+test("a stop or leave during cold startup prevents a late Meet presentation", async () => {
+  for (const command of ["stop sharing", "leave"]) {
+    const { s, pool, events } = coldMeeting();
+    s.admitted = true;
+    const share = receive(s, "@Folio share screen");
+    await Promise.resolve();
+    expect(s.presentation.status.state).toBe("starting");
+    const duplicate = receive(s, "@Folio share screen");
+    const stop = receive(s, "@Folio " + command);
+    pool.phase = "ready";
+    expect(await stop).toBe(true);
+    expect(await share).toBe(false);
+    expect(await duplicate).toBe(false);
+    expect(events).toEqual([["start", "room", true]]);
+    expect(s.presentation.status.state).toBe(
+      command === "leave" ? "closed" : "idle",
+    );
+  }
+});
+
 test("Freefall reports missing keys, disabled tools and unverified tasks", async () => {
   const run = mock();
   const disabled = freefallAgent(run, () => false);
@@ -157,4 +240,58 @@ test("presentation uses only the configured local tab and releases failed stream
   await driver.stop();
   expect(unsubscribe).toHaveBeenCalledTimes(1);
   expect(close).toHaveBeenCalledTimes(1);
+});
+
+test("stop during a pending frame check prevents the presentation click", async () => {
+  const checking = Promise.withResolvers();
+  const frame = Promise.withResolvers();
+  const calls = [];
+  const source = {
+    async call(method) {
+      calls.push(method);
+      if (method === "info") {
+        checking.resolve();
+        return frame.promise;
+      }
+    },
+    close: () => calls.push("close"),
+  };
+  const controller = presentationController(
+    presenter(
+      async () => source,
+      () => () => calls.push("unsubscribe"),
+    ),
+  );
+  const pending = controller.run("share_screen");
+  await checking.promise;
+  const stopping = controller.run("stop_sharing");
+  frame.resolve({ ready: true });
+  expect((await stopping).state).toBe("idle");
+  expect((await pending).state).toBe("idle");
+  expect(calls).toEqual(["info", "unsubscribe", "stop", "close"]);
+});
+
+test("a failed browser stop must be retried against the original source", async () => {
+  let failed = true;
+  const calls = [];
+  const source = {
+    async call(method) {
+      if (method === "info") return { sharing: true };
+      calls.push(method);
+      if (failed) throw Error("Private content");
+    },
+    close: () => calls.push("close"),
+  };
+  const controller = presentationController(
+    presenter(
+      async () => source,
+      () => () => calls.push("unsubscribe"),
+    ),
+  );
+  expect((await controller.run("share_screen")).state).toBe("sharing");
+  expect((await controller.run("stop_sharing")).state).toBe("error");
+  expect((await controller.run("stop_sharing")).state).toBe("error");
+  failed = false;
+  expect((await controller.run("stop_sharing")).state).toBe("idle");
+  expect(calls).toEqual(["unsubscribe", "stop", "stop", "stop", "close"]);
 });

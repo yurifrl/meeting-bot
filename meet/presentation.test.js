@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { meetingCommand, presentationController } from "./presentation.js";
 
 test("only complete commands addressed to Folio control presentation", () => {
+  expect(meetingCommand("@Folio start desktop")).toBe("start_desktop");
+  expect(meetingCommand("@Folio iniciar desktop")).toBe("start_desktop");
   expect(meetingCommand("  @FOLIO  share\tscreen ")).toBe("share_screen");
   expect(meetingCommand("@Folio stop sharing")).toBe("stop_sharing");
   expect(meetingCommand("@Folio leave")).toBe("leave");
@@ -13,6 +15,7 @@ test("only complete commands addressed to Folio control presentation", () => {
     ["@Folio share screen"],
     "share screen",
     "@FolioBot share screen",
+    "@Folio start desktop then share screen",
     "please @Folio share screen",
     "@Folio share screen https://example.org",
     "@Folio share screen\n@Folio stop sharing",
@@ -40,27 +43,39 @@ function meeting() {
   return { controller: presentationController(driver), driver, calls };
 }
 
-test("repeated and conflicting commands run in order without duplicate actions", async () => {
+test("repeated commands reuse the existing presentation and stop it once", async () => {
   const { controller, calls } = meeting();
   expect(controller.status).toEqual({ state: "idle", error: null });
   expect((await controller.run("start")).error).toBeTruthy();
-  const results = await Promise.all(
-    [
-      "stop_sharing",
-      "share_screen",
-      "share_screen",
-      "stop_sharing",
-      "stop_sharing",
-    ].map((name) => controller.run(name)),
-  );
-  expect(results.map((s) => s.state)).toEqual([
-    "idle",
-    "sharing",
-    "sharing",
-    "idle",
-    "idle",
-  ]);
+  expect((await controller.run("stop_sharing")).state).toBe("idle");
+  for (const [name, state] of [
+    ["share_screen", "sharing"],
+    ["stop_sharing", "idle"],
+  ]) {
+    const results = await Promise.all([
+      controller.run(name),
+      controller.run(name),
+    ]);
+    expect(results.map((s) => s.state)).toEqual([state, state]);
+  }
   expect(calls).toEqual(["start", "stop"]);
+});
+
+test("stop cancels queued shares and a new share can still start", async () => {
+  const { controller, calls } = meeting();
+  const states = await Promise.all([
+    controller.run("share_screen"),
+    controller.run("share_screen"),
+    controller.run("stop_sharing"),
+    controller.run("share_screen"),
+  ]);
+  expect(states.map((s) => s.state)).toEqual([
+    "idle",
+    "idle",
+    "idle",
+    "sharing",
+  ]);
+  expect(calls).toEqual(["start"]);
 });
 
 test("starting requires a verified track and cleans up partial captures", async () => {

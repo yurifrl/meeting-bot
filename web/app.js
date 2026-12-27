@@ -159,7 +159,9 @@ $("#end").onclick = async () => {
   if (
     confirm(
       desktops
-        ? "End this meeting and remove its temporary desktop? Unsaved desktop files will be lost."
+        ? m.desktop === "stopped"
+          ? "End this meeting? Your notes and transcript will remain available."
+          : "End this meeting and remove its temporary desktop? Unsaved desktop files will be lost."
         : m.googleMeet
           ? "Disconnect Folio from Meet and finish the transcript?"
           : "End this session and disconnect both bots? Notes and canvas will become read-only.",
@@ -362,15 +364,19 @@ function renderMeetTools() {
   const stop = $("#stopSharing");
   const leave = $("#leaveMeet");
   const state = presentation?.state;
-  const starting = state === "starting" || pendingTool === "share_screen";
-  const stopping = state === "stopping" || pendingTool === "stop_sharing";
+  const pending = pendingTool?.name;
+  const starting = state === "starting" || pending === "share_screen";
+  const stopping = state === "stopping" || pending === "stop_sharing";
+  const leaving = pending === "leave";
   share.hidden = state === "sharing" || stopping;
-  stop.hidden = !stopping && state !== "sharing" && state !== "error";
-  share.disabled = stop.disabled = !!pendingTool || starting || stopping;
-  leave.disabled = !!pendingTool;
+  stop.hidden =
+    !starting && !stopping && state !== "sharing" && state !== "error";
+  share.disabled = starting || stopping || leaving;
+  stop.disabled = stopping || leaving;
+  leave.disabled = leaving;
   share.textContent = starting ? "Starting…" : "Share screen";
   stop.textContent = stopping ? "Stopping…" : "Stop sharing";
-  leave.textContent = pendingTool === "leave" ? "Leaving…" : "Leave Meet";
+  leave.textContent = leaving ? "Leaving…" : "Leave Meet";
   $("#meetPoem").hidden = freefall?.state !== "ready";
   const message = [
     presentation?.error || (state === "sharing" && "Desktop visible in Meet"),
@@ -384,22 +390,21 @@ function renderMeetTools() {
 }
 meetTools.onclick = async (event) => {
   const button = event.target.closest("button");
-  if (
-    !button ||
-    button.hidden ||
-    button.disabled ||
-    meetTools.hidden ||
-    pendingTool
-  )
-    return;
-  pendingTool = button.value;
+  if (!button || button.hidden || button.disabled || meetTools.hidden) return;
+  // Stop or leave can supersede a share request while its desktop starts.
+  const request = { name: button.value };
+  pendingTool = request;
   renderMeetTools();
   try {
-    await post("tool", { name: pendingTool });
-    await refresh();
+    await post("tool", request);
+    if (pendingTool === request) await refresh();
+  } catch (error) {
+    if (pendingTool === request) throw error;
   } finally {
-    pendingTool = null;
-    renderMeetTools();
+    if (pendingTool === request) {
+      pendingTool = null;
+      renderMeetTools();
+    }
   }
 };
 const desktop = $("#desktop");
@@ -407,9 +412,12 @@ const toggle = $("#freefallToggle");
 const command = $("#freefallCommand");
 const result = $("#freefallResult");
 const run = $("#freefallRun");
+let desktopConnected = false;
 function freefallState(state) {
   const on = state === "on";
-  $("#freefall").hidden = state === "disconnected";
+  // TailRemote reports the switch state after decoding its first frame.
+  desktopConnected = state !== "disconnected";
+  $("#freefall").hidden = !desktopConnected;
   toggle.disabled = state === "unavailable";
   toggle.textContent = "Freefall " + state;
   toggle.setAttribute("aria-checked", String(on));
@@ -441,6 +449,7 @@ $("#freefall").onsubmit = (event) => {
 };
 window.addEventListener("message", (event) => {
   if (
+    !desktop.hasAttribute("src") ||
     event.source !== desktop.contentWindow ||
     event.origin !== location.origin
   )
@@ -469,20 +478,30 @@ $("#startDesktop").onclick = async () => {
     $("#startDesktop").disabled = false;
   }
 };
+const desktopLabels = {
+  checking: "Checking status…",
+  starting: "Starting…",
+  ready: "TailRemote",
+};
 function renderDesktop() {
   const checking = m.desktop === "checking";
+  const stopped = m.desktop === "stopped";
+  const onDemand = stopped && m.googleMeet;
   const show =
     !m.closed &&
     (m.desktop === "ready" || (checking && desktop.hasAttribute("src")));
   $("#desktopPanel").hidden = m.closed;
-  $("#desktopState").textContent = checking
-    ? "Checking status…"
-    : m.desktop === "starting"
-      ? "Starting…"
-      : m.desktop === "ready"
-        ? "TailRemote"
-        : m.desktop;
-  $("#startDesktop").hidden = m.desktop !== "stopped";
+  const state = $("#desktopState");
+  const label = onDemand
+    ? "On demand"
+    : (desktopLabels[m.desktop] ?? m.desktop);
+  if (state.textContent !== label) state.textContent = label;
+  $("#desktopHint").textContent = onDemand
+    ? m.connection.active
+      ? "Screen sharing and Freefall tasks start the desktop automatically."
+      : "Start a desktop here. Use Reconnect to join Meet again."
+    : "Temporary desktop. Save your files before leaving the meeting.";
+  $("#startDesktop").hidden = !stopped;
   $("#expandDesktop").hidden = !show;
   desktop.hidden = !show;
   if (show && !desktop.hasAttribute("src"))
@@ -498,7 +517,8 @@ function presence() {
     !m.closed &&
     !document.hidden &&
     m.desktop &&
-    m.desktop !== "stopped"
+    m.desktop !== "stopped" &&
+    (!desktop.hasAttribute("src") || desktopConnected)
   )
     post("presence").catch(() => {});
 }

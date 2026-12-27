@@ -165,19 +165,17 @@ export function desktopPool(pods, image, connection, now = Date.now) {
   }
   function idle(id, entry) {
     const call = entry.meet && connection(id);
+    // An admin can explicitly start a desktop after the Listener has left.
+    // Only a desktop that actually served a call should expire on disconnect.
+    if (call?.active) entry.inCall = true;
     if (call?.active && call.otherParticipants === false) {
       entry.emptySince ??= now();
       return now() - entry.emptySince >= idleMs;
     }
     entry.emptySince = null;
-    if (call?.active && (call.otherParticipants === true || !call.admitted))
-      return false;
-    if (
-      entry.meet &&
-      !call?.active &&
-      call?.state === "Disconnected" &&
-      !call.errors?.meet
-    )
+    // An unreadable roster is not evidence that the room is empty.
+    if (call?.active) return false;
+    if (entry.inCall && call?.state === "Disconnected" && !call.errors?.meet)
       return true;
     return now() - entry.seen >= idleMs;
   }
@@ -264,6 +262,7 @@ export function desktopPool(pods, image, connection, now = Date.now) {
       if (!desired.has(id)) {
         desired.set(id, {
           meet,
+          inCall: false,
           key: crypto.randomUUID(),
           setFreefall(enabled) {
             if (desired.get(id) !== this) return;

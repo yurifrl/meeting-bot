@@ -180,8 +180,10 @@ export async function openSource(endpoint, url) {
 export function presenter(open, subscribe) {
   let source, unsubscribe, lost;
   return {
-    async start() {
-      source = await open();
+    async start(signal) {
+      signal?.throwIfAborted();
+      source = await open(signal);
+      signal?.throwIfAborted();
       lost = false;
       let queued = 0;
       const current = source;
@@ -189,7 +191,8 @@ export function presenter(open, subscribe) {
         if (source === current) lost = true;
       };
       unsubscribe = subscribe((packet) => {
-        if (lost || queued >= 20 || packet.byteLength < 2) return fail();
+        if (signal?.aborted || lost || queued >= 20 || packet.byteLength < 2)
+          return fail();
         queued++;
         current
           .call("frame", Buffer.from(packet).toString("base64"))
@@ -198,12 +201,12 @@ export function presenter(open, subscribe) {
       }, fail);
       const deadline = Date.now() + 15000;
       let requested = false;
-      while (!lost && Date.now() < deadline) {
+      while (!lost && !signal?.aborted && Date.now() < deadline) {
         const info = await source.call("info");
-        if (info.ended) break;
+        if (info.ended || lost || signal?.aborted) break;
         if (info.sharing) return;
         if (info.ready && !requested) {
-          if (!(await source.call("start"))) break;
+          if (!(await source.call("start")) || signal?.aborted) break;
           requested = true;
         }
         await Bun.sleep(200);
@@ -219,12 +222,10 @@ export function presenter(open, subscribe) {
       unsubscribe?.();
       unsubscribe = undefined;
       if (!source) return;
-      try {
-        await source.call("stop");
-      } finally {
-        source.close();
-        source = undefined;
-      }
+      // Keep the source for a retry until the browser acknowledges the stop.
+      await source.call("stop");
+      source.close();
+      source = undefined;
     },
   };
 }

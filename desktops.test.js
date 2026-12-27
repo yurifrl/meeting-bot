@@ -168,6 +168,51 @@ test("a meeting with humans stays alive and an empty call shuts down after the g
   await pool.reconcile();
   expect(pods.size).toBe(0);
 });
+test("a missing roster or returning participant resets the empty-room timer", async () => {
+  for (const roster of [undefined, true]) {
+    const { pool, pods, call, advance } = setup();
+    await pool.start(id, true);
+    call.otherParticipants = false;
+    await pool.reconcile();
+    advance(80000);
+    call.otherParticipants = roster;
+    await pool.reconcile();
+    advance(100000);
+    await pool.reconcile();
+    expect(pods.size).toBe(1);
+    call.otherParticipants = false;
+    await pool.reconcile();
+    advance(89999);
+    await pool.reconcile();
+    expect(pods.size).toBe(1);
+    advance(1);
+    await pool.reconcile();
+    expect(pods.size).toBe(0);
+    call.otherParticipants = true;
+    await pool.reconcile();
+    expect(pods.size).toBe(0);
+  }
+});
+test("an explicit desktop after leaving stays standalone until the Listener rejoins", async () => {
+  const { pool, pods, call, advance } = setup();
+  Object.assign(call, { active: false, state: "Disconnected" });
+  await pool.start(id, true);
+  expect(pods.size).toBe(1);
+  advance(80000);
+  pool.presence(id);
+  advance(20000);
+  await pool.reconcile();
+  expect(pods.size).toBe(1);
+  expect(call.active).toBe(false);
+  call.active = true;
+  await pool.reconcile();
+  advance(100000);
+  await pool.reconcile();
+  expect(pods.size).toBe(1);
+  call.active = false;
+  await pool.reconcile();
+  expect(pods.size).toBe(0);
+});
 test("a disconnected call and orphans are reclaimed without touching unrelated pods", async () => {
   const { pool, pods, call } = setup();
   await pool.start(id, true);

@@ -124,7 +124,8 @@ async function route(req, tailnet, server) {
     if (code && (!status("").enabled || (admin && !hasGoogle)))
       return error("Google Meet is disabled on this server", 409);
     const id = await create(title, code);
-    if (desktops) void desktops.start(id, !!code);
+    // The Listener needs no desktop for admission, chat or transcription.
+    if (desktops && !code) void desktops.start(id, false);
     if ((code || (live && !desktops)) && status(id).enabled)
       await connect(
         {
@@ -217,7 +218,6 @@ async function route(req, tailnet, server) {
         return error("Meet is unavailable", 409);
       if (op === "retry") await disconnect(id);
       await connect(m, desktops);
-      if (desktops) void desktops.start(id, true);
       return json(true);
     case "caller": {
       const grant = access(id);
