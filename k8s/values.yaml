@@ -1,2 +1,2 @@
-image: ghcr.io/yurifrl/meeting-bot:sha-d3268e79c18403c0e15d0abc1c51959ef1999a5b
-desktopImage: ghcr.io/yurifrl/meeting-desktop:sha-d3268e79c18403c0e15d0abc1c51959ef1999a5b
+image: ghcr.io/yurifrl/meeting-bot:sha-3dcb80a3814a20dc87e6864af3e44a1025171cfe
+desktopImage: ghcr.io/yurifrl/meeting-desktop:sha-3dcb80a3814a20dc87e6864af3e44a1025171cfe
