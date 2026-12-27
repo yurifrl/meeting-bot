@@ -2,19 +2,32 @@
 
 ## Personal Kubernetes deployment
 
-Open [Folio administration](https://folio.syscd.space/) on the personal tailnet and sign in with the Folio admin password. Create a meeting with just a title to open a Linux desktop. Add a Google Meet link to also request transcription. The bot signs in automatically using its configured account. It runs headless and has no access to the desktop's display, keyboard or audio.
+Open [Folio administration](https://folio.syscd.space/) on the personal tailnet and sign in with the Folio admin password. Create a meeting with just a title to open a Linux desktop. Add a Google Meet link to also request transcription. The bot signs in automatically using its configured account. The Listener runs headlessly and can present this meeting’s desktop on request.
 
 Each meeting gets a new, temporary desktop pod. The existing gateway handles tailnet access. Desktops have no public Service, Tailscale sidecar, Kubernetes token or Google credentials.
 
-The [TailRemote desktop](desktop/README.md) opens in the admin page. Its headless Sway display streams H.264 through Folio’s authenticated WebSocket. Use a browser with H.264 WebCodecs support. Click the desktop to type, or tap **Keyboard** on a touchscreen.
+The [TailRemote desktop](desktop/README.md) opens in the admin page. Its headless Sway display streams H.264 through Folio’s authenticated WebSocket. Use a browser with H.264 WebCodecs support. Click the desktop to type, or tap **Keyboard** on a touchscreen. Use **Paste** or Ctrl/⌘+V for plain text. People watching the share can see any text you paste.
 
-**Freefall** starts on for each new desktop. OpenSky and DeskDive stay off. Enter a local command such as `type "Hello"`, `scroll down` or `press control+s` and choose **Run**. In Meet, say “scroll down” and select **Review in Freefall** beside the transcript line. The name “Freefall” is optional. Check the command before pressing **Run**. The switch below the desktop affects all viewers of that desktop and survives page reloads.
+### Use Folio inside Google Meet
 
-Ending the meeting deletes its pod. When Google Meet reports the bot is alone, Folio waits 90 seconds before cleanup. For a desktop-only meeting the timer starts when the last visible admin page stops reporting presence. Use **Start desktop** to get a fresh desktop. Desktop files disappear when the pod stops, including on a Folio server restart. Notes and transcripts live in PostgreSQL on a separate persistent volume.
+Once the Listener is admitted, anyone in the meeting can send these messages in Meet chat. The admin page can stay closed.
+
+| Message | Result |
+| --- | --- |
+| `@Folio share screen` | Present the meeting’s TailRemote desktop. This uses one of its two viewer slots. |
+| `@Folio write me a poem` | Freefall sends the request to the configured model and opens the answer in a new Mousepad document. Share the desktop to see it in Meet. |
+| `@Folio stop sharing` | Stop the presentation and keep transcribing. |
+| `@Folio leave` | Leave the call and finish saving the transcript. Rejoin explicitly with **Reconnect** or submit a fresh Meet link. |
+
+You can also say “Folio, write me a poem.” Speech requests rely on Whisper recognizing the name and request together. See [Meet setup and privacy](meet/README.md) before inviting the bot.
+
+**Freefall** starts on for each new meeting. OpenSky and DeskDive stay off. Enter a local command such as `type "Hello"`, `scroll down` or `press control+s` and choose **Run**. In Meet, say “scroll down” and select **Review in Freefall** beside the transcript line. The name “Freefall” is optional. Check the command before pressing **Run**. The switch below the desktop affects all viewers of that desktop and survives page reloads.
+
+Ending the meeting deletes its pod. When Google Meet reports the bot is alone, Folio deletes the desktop after 90 seconds and leaves Meet after five minutes alone by default. Set Helm `meetAloneMinutes` to adjust the Listener timeout. For a desktop-only meeting the timer starts when the last visible admin page stops reporting presence. Use **Start desktop** to get a fresh desktop. Desktop files disappear when the pod stops, including on a Folio server restart. Notes and transcripts live in PostgreSQL on a separate persistent volume.
 
 ### Deployment and verification
 
-The [Folio Application](https://github.com/yurifrl/home-systems/blob/main/k8s/applications/folio.yaml) combines this repository's Helm chart with the personal cluster's gateway and External Secrets configuration. The server reads `ADMIN_PASSWORD`, `GOOGLE_ACCOUNT_1_EMAIL` and `GOOGLE_ACCOUNT_1_PASSWORD` from its Secret. The database uses `DB_PASSWORD` from the same vault item. No account values belong in Git or image builds.
+The [Folio Application](https://github.com/yurifrl/home-systems/blob/main/k8s/applications/folio.yaml) combines this repository's Helm chart with the personal cluster's gateway and External Secrets configuration. The server reads `ADMIN_PASSWORD`, `GOOGLE_ACCOUNT_1_EMAIL` and `GOOGLE_ACCOUNT_1_PASSWORD` from its Secret. The model uses the optional `OPENROUTER_API_KEY` field in the same Secret. The database uses `DB_PASSWORD` from the same vault item. No account values belong in Git or image builds.
 
 [Publish Folio](.github/workflows/deploy.yml) builds `meeting-bot` and `meeting-desktop` for amd64 and arm64 and pins the pair in [k8s/values.yaml](k8s/values.yaml). Argo CD tracks main. Run [Verify Folio on Kubernetes](.github/workflows/verify.yml) to exercise the published images in an isolated cluster with a disposable password and no Google account. The test checks authentication, desktop rendering, remote text entry, phone sizing and idle deletion.
 

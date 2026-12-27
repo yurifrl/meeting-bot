@@ -34,17 +34,52 @@
         padding: 7px 12px;
         color: #162e27;
         background: white;
+        cursor: pointer;
       }
-      #type {
-        display: none;
+      nav {
         position: absolute;
         right: 8px;
         bottom: 8px;
       }
+      canvas:not([data-live]) ~ nav,
+      #type {
+        display: none;
+      }
       @media (pointer: coarse) {
         #type {
-          display: block;
+          display: inline-block;
         }
+      }
+      dialog {
+        width: min(22rem, 80vw);
+        color: #162e27;
+        border: 0;
+        border-radius: 10px;
+        padding: 12px;
+      }
+      dialog::backdrop {
+        background: #10271f80;
+      }
+      textarea {
+        display: block;
+        box-sizing: border-box;
+        width: 100%;
+        font: 16px system-ui;
+        margin: 8px 0;
+      }
+      button[type="submit"],
+      output:not(:empty) {
+        background: #1d5745;
+        color: white;
+      }
+      output {
+        position: absolute;
+        top: 8px;
+        border-radius: 6px;
+        pointer-events: none;
+      }
+      output:not(:empty) {
+        padding: 7px 12px;
       }
       input {
         position: fixed;
@@ -64,7 +99,27 @@
       tabindex="0"
       aria-label="Remote desktop"
     ></canvas>
-    <button id="type">Keyboard</button>
+    <nav aria-label="Desktop input">
+      <button id="type">Keyboard</button>
+      <button id="paste">Paste</button>
+    </nav>
+    <dialog aria-labelledby="pasteLabel">
+      <form autocomplete="off">
+        <label id="pasteLabel" for="pasteText"
+          >Paste into the shared desktop</label
+        >
+        <textarea
+          id="pasteText"
+          autofocus
+          required
+          rows="2"
+          spellcheck="false"
+        ></textarea>
+        <button type="button">Cancel</button>
+        <button type="submit">Paste text</button>
+      </form>
+    </dialog>
+    <output></output>
     <input
       aria-label="Type on desktop"
       tabindex="-1"

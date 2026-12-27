@@ -345,6 +345,63 @@ $("#connect").onclick = async () => {
     $("#connect").disabled = false;
   }
 };
+let pendingTool;
+const meetTools = $("#meetTools");
+function renderMeetTools() {
+  const { active, admitted, presentation, freefall } = m.connection;
+  meetTools.hidden =
+    !admin ||
+    !desktops ||
+    !m.googleMeet ||
+    m.closed ||
+    !active ||
+    !admitted ||
+    presentation?.state === "closed";
+  if (meetTools.hidden) return;
+  const share = $("#shareScreen");
+  const stop = $("#stopSharing");
+  const leave = $("#leaveMeet");
+  const state = presentation?.state;
+  const starting = state === "starting" || pendingTool === "share_screen";
+  const stopping = state === "stopping" || pendingTool === "stop_sharing";
+  share.hidden = state === "sharing" || stopping;
+  stop.hidden = !stopping && state !== "sharing" && state !== "error";
+  share.disabled = stop.disabled = !!pendingTool || starting || stopping;
+  leave.disabled = !!pendingTool;
+  share.textContent = starting ? "Starting…" : "Share screen";
+  stop.textContent = stopping ? "Stopping…" : "Stop sharing";
+  leave.textContent = pendingTool === "leave" ? "Leaving…" : "Leave Meet";
+  $("#meetPoem").hidden = freefall?.state !== "ready";
+  const message = [
+    presentation?.error || (state === "sharing" && "Desktop visible in Meet"),
+    freefall?.message ||
+      (freefall?.state && "Meet chat · Freefall " + freefall.state),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const status = $("#meetToolStatus");
+  if (status.textContent !== message) status.textContent = message;
+}
+meetTools.onclick = async (event) => {
+  const button = event.target.closest("button");
+  if (
+    !button ||
+    button.hidden ||
+    button.disabled ||
+    meetTools.hidden ||
+    pendingTool
+  )
+    return;
+  pendingTool = button.value;
+  renderMeetTools();
+  try {
+    await post("tool", { name: pendingTool });
+    await refresh();
+  } finally {
+    pendingTool = null;
+    renderMeetTools();
+  }
+};
 const desktop = $("#desktop");
 const toggle = $("#freefallToggle");
 const command = $("#freefallCommand");
@@ -451,6 +508,7 @@ if (desktops) {
 }
 async function renderSession() {
   const c = m.connection;
+  renderMeetTools();
   if (desktops) {
     renderDesktop();
     if (!m.googleMeet) {
@@ -463,7 +521,10 @@ async function renderSession() {
   if (m.googleMeet) {
     $("#status").textContent = m.closed ? "Ended" : "Google Meet";
     $("#runtime").textContent =
-      Object.values(c.errors || {}).join(" · ") || c.state || "Disconnected";
+      Object.values(c.errors || {}).join(" · ") ||
+      c.leaveReason ||
+      c.state ||
+      "Disconnected";
     $("#connect").hidden = c.active;
     $("#connect").textContent = "Reconnect";
     return;

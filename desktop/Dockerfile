@@ -31,7 +31,7 @@ RUN tar xzf /tmp/freefall.tar.gz --strip-components=1 freefall-0.3.2/src/freefal
 
 FROM base AS desktop
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
- sway swaybg dbus-daemon mousepad thunar fonts-dejavu-core adwaita-icon-theme tini python3 \
+ sway swaybg dbus-daemon mousepad thunar wl-clipboard fonts-dejavu-core adwaita-icon-theme tini python3 \
  libx264-164 libxkbcommon0 libssl3t64 libpam0g libpipewire-0.3-0t64 libei1 && rm -rf /var/lib/apt/lists/*
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/
 COPY --from=native /src/build/tailremote /usr/local/bin/

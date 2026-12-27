@@ -101,6 +101,20 @@ done
 sleep 1
 kubectl -n folio-desktops exec "$pod" -- grep -q 'Freefall live' '/home/ubuntu/Meeting notes.txt'
 echo "Freefall persisted the off switch across reloads and saved text when re-enabled"
+agent-browser eval '(() => {
+  const page = document.querySelector("#desktop").contentDocument;
+  page.querySelector("#paste").click();
+  page.querySelector("#pasteText").value = "Olá, Folio!\n" + "ã".repeat(250) + "\nfreefall off";
+  page.querySelector("dialog form").requestSubmit();
+})()'
+agent-browser wait --fn 'document.querySelector("#desktop").contentDocument.querySelector("output").textContent === "Paste sent to desktop."'
+agent-browser fill '#freefallCommand' 'press control+s'
+agent-browser click '#freefallRun'
+agent-browser wait --fn 'document.querySelector("#freefallCommand").value === ""'
+sleep 1
+kubectl -n folio-desktops exec "$pod" -- grep -qF 'Olá, Folio!' '/home/ubuntu/Meeting notes.txt'
+kubectl -n folio-desktops exec "$pod" -- grep -q '^freefall off' '/home/ubuntu/Meeting notes.txt'
+echo "The admin dialog pasted multiline Unicode as text while Freefall stayed enabled"
 for size in 375x812 1440x1040; do
   agent-browser set viewport "${size%x*}" "${size#*x}"
   agent-browser wait --fn '(() => {

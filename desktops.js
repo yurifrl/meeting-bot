@@ -4,6 +4,7 @@ const role = "folio-desktop";
 const port = 8080;
 const prefix = "folio-";
 const idleMs = 90_000;
+const maxPasteBytes = 16384;
 const nameFor = (id) => prefix + id;
 
 export function desktopPod(id, image, key) {
@@ -87,13 +88,26 @@ export function kubernetesPods(namespace) {
   };
 }
 
+function available(entry) {
+  return entry?.ip && entry.clients.size < 2;
+}
+
+function openStream(entry) {
+  const upstream = new WebSocket("ws://" + entry.ip + ":" + port + "/stream", {
+    headers: { Authorization: "Bearer " + entry.key },
+  });
+  upstream.binaryType = "arraybuffer";
+  return upstream;
+}
+
 export function desktopPool(pods, image, connection, now = Date.now) {
   const desired = new Map();
+  const switchedOff = new Set();
   let running;
   function expire(entry) {
+    entry.ip = null;
     for (const client of entry.clients) client.close(1000, "Desktop stopped");
     entry.clients.clear();
-    entry.ip = null;
   }
   function idle(id, entry) {
     const call = entry.meet && connection(id);
@@ -152,6 +166,7 @@ export function desktopPool(pods, image, connection, now = Date.now) {
         (c) => c.type === "Ready" && c.status === "True",
       );
       const ip = pod.status?.podIP;
+      if (entry.ip && entry.ip !== ip) expire(entry);
       entry.ip = ready && isIPv4(ip) ? ip : null;
       if (!entry.ip) expire(entry);
       entry.state = entry.ip
@@ -163,7 +178,13 @@ export function desktopPool(pods, image, connection, now = Date.now) {
       if (existing.has(id)) continue;
       expire(entry);
       entry.state = "starting";
-      await pods.create(desktopPod(id, image, entry.key));
+      const pod = desktopPod(id, image, entry.key);
+      if (switchedOff.has(id))
+        pod.spec.containers[0].env.push({
+          name: "FOLIO_FREEFALL_OFF",
+          value: "1",
+        });
+      await pods.create(pod);
     }
   }
   function reconcile() {
@@ -190,6 +211,11 @@ export function desktopPool(pods, image, connection, now = Date.now) {
         desired.set(id, {
           meet,
           key: crypto.randomUUID(),
+          setFreefall(enabled) {
+            if (desired.get(id) !== this) return;
+            if (enabled) switchedOff.delete(id);
+            else switchedOff.add(id);
+          },
           clients: new Set(),
           seen: now(),
           state: "starting",
@@ -198,6 +224,7 @@ export function desktopPool(pods, image, connection, now = Date.now) {
       return reconcile();
     },
     stop(id) {
+      switchedOff.delete(id);
       const entry = desired.get(id);
       if (entry) expire(entry);
       desired.delete(id);
@@ -207,12 +234,71 @@ export function desktopPool(pods, image, connection, now = Date.now) {
       const entry = desired.get(id);
       if (entry) entry.seen = now();
     },
+    freefallEnabled: (id) => !switchedOff.has(id),
+    // Reserve no video slot. A result may only go back to the pod and
+    // switch revision that authorized this particular request.
+    async freefall(id, signal) {
+      const entry = desired.get(id);
+      const ip = entry?.ip;
+      async function request(body) {
+        if (!ip || desired.get(id) !== entry || entry.ip !== ip)
+          throw Error("Desktop changed");
+        const response = await fetch(
+          "http://" + ip + ":" + port + "/freefall",
+          {
+            method: body ? "POST" : "GET",
+            headers: {
+              Authorization: "Bearer " + entry.key,
+              "Content-Type": "application/json",
+            },
+            body: body && JSON.stringify(body),
+            redirect: "error",
+            signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+          },
+        );
+        if (!response.ok) throw Error("Desktop unavailable");
+        return response.json();
+      }
+      const { enabled, revision } = await request();
+      if (
+        enabled !== true ||
+        !Number.isSafeInteger(revision) ||
+        switchedOff.has(id)
+      )
+        return null;
+      return async (text) => {
+        if ((await request({ revision, text })) !== true)
+          throw Error("No desktop acknowledgement");
+      };
+    },
     upgrade(id, req, server, valid) {
       const entry = desired.get(id);
-      if (!entry?.ip || !valid() || entry.clients.size >= 2)
+      if (!available(entry) || !valid())
         return new Response(null, { status: 403 });
       if (!server.upgrade(req, { data: { entry, valid } }))
         return new Response(null, { status: 400 });
+    },
+    // A presenter receives the same keyframe flag and H.264 unit as the canvas.
+    // Only the unsubscribe function leaves the pool, never the socket or key.
+    subscribe(id, onFrame, onEnd) {
+      const entry = desired.get(id);
+      if (!available(entry)) throw Error("Desktop stream unavailable");
+      const ip = entry.ip;
+      const upstream = openStream(entry);
+      const client = { close };
+      entry.clients.add(client);
+      function close() {
+        if (!entry.clients.delete(client)) return;
+        upstream.close();
+        onEnd();
+      }
+      upstream.onerror = upstream.onclose = close;
+      upstream.onmessage = ({ data }) => {
+        if (!entry.clients.has(client)) return;
+        if (desired.get(id) !== entry || entry.ip !== ip) return close();
+        if (data instanceof ArrayBuffer) onFrame(data);
+      };
+      return close;
     },
     state: (id) => desired.get(id)?.state || "stopped",
   };
@@ -221,29 +307,25 @@ export function desktopPool(pods, image, connection, now = Date.now) {
 // Only the authenticated Folio server can select a pod or present its key.
 export const desktopSockets = {
   idleTimeout: 120,
-  maxPayloadLength: 384,
+  maxPayloadLength: maxPasteBytes,
   backpressureLimit: 4194304,
   closeOnBackpressureLimit: true,
   open(client) {
     const { entry, valid } = client.data;
-    if (!valid() || !entry.ip || entry.clients.size >= 2)
-      return client.close(1008);
+    if (!valid() || !available(entry)) return client.close(1008);
+    const upstream = openStream(entry);
     entry.clients.add(client);
-    const upstream = new WebSocket(
-      "ws://" + entry.ip + ":" + port + "/stream",
-      {
-        headers: { Authorization: "Bearer " + entry.key },
-      },
-    );
     client.data.upstream = upstream;
-    upstream.binaryType = "arraybuffer";
     upstream.onmessage = ({ data }) => {
       if (!valid()) return client.close(1008);
       if (typeof data === "string") {
+        if (data === "freefall off" || data === "freefall on")
+          entry.setFreefall(data === "freefall on");
         if (
           !/^freefall (on|off|unavailable|sent|unsupported|busy|error)$/.test(
             data,
-          )
+          ) &&
+          !/^paste (sent|error|busy)$/.test(data)
         )
           return client.close(1008);
         if (client.sendText(data) === 0) client.close();
@@ -264,10 +346,13 @@ export const desktopSockets = {
       !valid() ||
       typeof line !== "string" ||
       /[\r\n\0]/.test(line) ||
+      Buffer.byteLength(line) >
+        (line.startsWith("paste ") ? maxPasteBytes : 384) ||
       upstream?.readyState !== 1 ||
       upstream.bufferedAmount > 65536
     )
       return client.close(1008);
+    if (line === "freefall off") client.data.entry.setFreefall(false);
     upstream.send(line);
   },
   close(client) {

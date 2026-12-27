@@ -1,6 +1,6 @@
-import { test, expect } from "bun:test";
+import { test, expect, mock, spyOn } from "bun:test";
 import { adminAccess } from "./admin.js";
-import { desktopPool } from "./desktops.js";
+import { desktopPool, desktopSockets } from "./desktops.js";
 
 const origin = "https://folio.example.invalid";
 const password = "an-integration-test-password-only";
@@ -179,6 +179,155 @@ test("upgrades require a current session and stop with the specific pod", async 
   expect(pool.upgrade(id, {}, server, () => true).status).toBe(403);
 });
 
+function interceptStreams() {
+  const streams = [];
+  const spy = spyOn(globalThis, "WebSocket").mockImplementation(
+    (url, { headers }) => {
+      const stream = {
+        url,
+        headers,
+        readyState: 1,
+        bufferedAmount: 0,
+        send: mock(),
+        close: mock(),
+      };
+      streams.push(stream);
+      return stream;
+    },
+  );
+  return { streams, restore: () => spy.mockRestore() };
+}
+
+test("presenter receives only video and shares the two admin slots", async () => {
+  const { pool, pods } = setup();
+  const frame = new Uint8Array([1, 0, 0, 0, 1]).buffer;
+  const video = mock(),
+    end = mock();
+  await pool.start(id, true);
+  expect(() => pool.subscribe(id, video, end)).toThrow("unavailable");
+  const pod = pods.get("folio-" + id);
+  pod.status = {
+    podIP: "10.244.0.9",
+    conditions: [{ type: "Ready", status: "True" }],
+  };
+  await pool.reconcile();
+  const { streams, restore } = interceptStreams();
+  const admin = { sendText: mock(() => 1), close: mock() };
+  const server = {
+    upgrade(_, { data }) {
+      admin.data = data;
+      desktopSockets.open(admin);
+      return true;
+    },
+  };
+  try {
+    const unsubscribe = pool.subscribe(id, video, end);
+    const [upstream] = streams;
+    expect(upstream.url).toBe("ws://10.244.0.9:8080/stream");
+    expect(upstream.headers.Authorization).toBe(
+      "Bearer " + pod.spec.containers[0].env[0].value,
+    );
+    expect(upstream.binaryType).toBe("arraybuffer");
+    pool.upgrade(id, {}, server, () => true);
+    expect(() => pool.subscribe(id, video, end)).toThrow("unavailable");
+    expect(pool.upgrade(id, {}, server, () => true).status).toBe(403);
+    upstream.onmessage({ data: frame });
+    for (const data of [
+      "freefall off",
+      "paste sent",
+      "paste busy",
+      "paste error",
+    ]) {
+      upstream.onmessage({ data });
+      admin.data.upstream.onmessage({ data });
+      expect(admin.sendText).toHaveBeenCalledWith(data);
+    }
+    expect(video.mock.calls).toEqual([[frame]]);
+    expect(upstream.send).not.toHaveBeenCalled();
+    expect(admin.close).not.toHaveBeenCalled();
+    admin.data.upstream.onmessage({ data: "paste arbitrary" });
+    expect(admin.close).toHaveBeenCalledWith(1008);
+    upstream.onerror();
+    upstream.onclose();
+    unsubscribe();
+    upstream.onmessage({ data: frame });
+    expect(video).toHaveBeenCalledTimes(1);
+    expect(end).toHaveBeenCalledTimes(1);
+    expect(upstream.close).toHaveBeenCalledTimes(1);
+    expect(admin.data.entry.clients.size).toBe(1);
+  } finally {
+    restore();
+    if (admin.data) desktopSockets.close(admin);
+  }
+});
+
+test("a stopped or expired meeting ends only its own presentation", async () => {
+  const { pool, pods, advance, call } = setup();
+  const other = crypto.randomUUID();
+  await pool.start(id, true);
+  await pool.start(other, false);
+  for (const [index, pod] of [...pods.values()].entries())
+    pod.status = {
+      podIP: "10.244.0." + (10 + index),
+      conditions: [{ type: "Ready", status: "True" }],
+    };
+  await pool.reconcile();
+  const { streams, restore } = interceptStreams();
+  try {
+    const video = mock(),
+      end = mock(),
+      otherEnd = mock();
+    pool.subscribe(id, video, end);
+    const unsubscribe = pool.subscribe(other, mock(), otherEnd);
+    expect(streams[0].headers.Authorization).not.toBe(
+      streams[1].headers.Authorization,
+    );
+    call.otherParticipants = false;
+    await pool.reconcile();
+    advance(91000);
+    pool.presence(other);
+    await pool.reconcile();
+    expect(end).toHaveBeenCalledTimes(1);
+    expect(streams[0].close).toHaveBeenCalledTimes(1);
+    streams[0].onmessage({ data: new ArrayBuffer(4) });
+    expect(video).not.toHaveBeenCalled();
+    expect(otherEnd).not.toHaveBeenCalled();
+    expect(() => pool.subscribe(id, video, end)).toThrow("unavailable");
+    unsubscribe();
+    unsubscribe();
+    expect(otherEnd).toHaveBeenCalledTimes(1);
+    pool.subscribe(other, mock(), otherEnd);
+    await pool.stop(other);
+    expect(otherEnd).toHaveBeenCalledTimes(2);
+  } finally {
+    restore();
+  }
+});
+
+test("only admin paste allows a larger single-line message, counted in bytes", () => {
+  const upstream = { readyState: 1, bufferedAmount: 0, send: mock() };
+  const client = { data: { valid: () => true, upstream }, close: mock() };
+  const paste = "paste " + JSON.stringify("é".repeat(8188));
+  expect(Buffer.byteLength(paste)).toBe(desktopSockets.maxPayloadLength);
+  desktopSockets.message(client, paste);
+  expect(upstream.send).toHaveBeenCalledWith(paste);
+  expect(client.close).not.toHaveBeenCalled();
+  for (const data of [
+    paste + " ",
+    "text " + "é".repeat(190),
+    "freefall run " + "x".repeat(372),
+    'paste "bad\nline"',
+    "paste \0",
+    "paste \r",
+    new Uint8Array(1),
+  ]) {
+    desktopSockets.message(client, data);
+    expect(client.close).toHaveBeenCalledWith(1008);
+    client.close.mockClear();
+  }
+  expect(upstream.send).toHaveBeenCalledTimes(1);
+});
+
 test("readiness and admin access fail closed on API loss", async () => {
   let pod;
   let unavailable = false;
@@ -206,4 +355,67 @@ test("readiness and admin access fail closed on API loss", async () => {
   await pool.reconcile();
   expect(pool.state(id)).toBe("checking");
   expect(pool.upgrade(id, {}, {}, () => true).status).toBe(403);
+});
+
+test("Freefall responses stay bound to one private pod and its switch revision", async () => {
+  const { pool, pods, call, advance } = setup();
+  await pool.start(id, true);
+  const pod = pods.get("folio-" + id);
+  pod.status = {
+    podIP: "10.244.0.21",
+    conditions: [{ type: "Ready", status: "True" }],
+  };
+  await pool.reconcile();
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation(
+    async (_, options) =>
+      Response.json(
+        options.method === "GET" ? { enabled: true, revision: 3 } : true,
+      ),
+  );
+  try {
+    const signal = new AbortController().signal;
+    await expect(pool.freefall("other", signal)).rejects.toThrow(
+      "Desktop changed",
+    );
+    const publish = await pool.freefall(id, signal);
+    await publish("plain text");
+    const [url, options] = fetcher.mock.calls.at(-1);
+    expect(url).toBe("http://10.244.0.21:8080/freefall");
+    expect(options.redirect).toBe("error");
+    expect(options.headers.Authorization).toBe(
+      "Bearer " + pod.spec.containers[0].env[0].value,
+    );
+    expect(JSON.parse(options.body)).toEqual({
+      revision: 3,
+      text: "plain text",
+    });
+    let client;
+    pool.upgrade(
+      id,
+      {},
+      {
+        upgrade(_, c) {
+          client = c;
+          return true;
+        },
+      },
+      () => true,
+    );
+    client.data.upstream = { readyState: 1, bufferedAmount: 0, send: mock() };
+    desktopSockets.message(client, "freefall off");
+    expect(pool.freefallEnabled(id)).toBe(false);
+    call.otherParticipants = false;
+    await pool.reconcile();
+    advance(92000);
+    await pool.reconcile();
+    await pool.start(id, true);
+    expect(pods.get("folio-" + id).spec.containers[0].env).toContainEqual({
+      name: "FOLIO_FREEFALL_OFF",
+      value: "1",
+    });
+    await expect(publish("stale")).rejects.toThrow("Desktop changed");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  } finally {
+    fetcher.mockRestore();
+  }
 });

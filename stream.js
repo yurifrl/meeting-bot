@@ -11,6 +11,7 @@ export async function recognize(bytes) {
 export function transcription(
   id,
   onError = (e) => console.error("Speech batch failed", e.message),
+  onSegment,
 ) {
   let chain = Promise.resolve();
   let pending = 0;
@@ -20,7 +21,7 @@ export function transcription(
     chain = chain
       .then(async () => {
         const { segments, language } = await recognize(bytes);
-        for (const [i, seg] of segments.entries())
+        for (const [i, seg] of segments.entries()) {
           await append(
             db,
             id,
@@ -30,6 +31,8 @@ export function transcription(
             language,
             Math.round(seg.start * 1000) + at,
           );
+          onSegment?.(seg.text);
+        }
       })
       .catch(onError)
       .finally(() => pending--);

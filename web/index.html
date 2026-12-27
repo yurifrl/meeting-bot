@@ -34,6 +34,36 @@
         <div class="row" id="connectRow">
           <span id="runtime"></span><button id="connect">Start call</button>
         </div>
+        <div
+          id="meetTools"
+          role="group"
+          aria-label="Google Meet controls"
+          hidden
+        >
+          <div class="row">
+            <button class="primary" id="shareScreen" value="share_screen">
+              Share screen
+            </button>
+            <button id="stopSharing" value="stop_sharing" hidden>
+              Stop sharing
+            </button>
+            <button
+              id="leaveMeet"
+              value="leave"
+              title="Disconnect Folio from Meet and keep the transcript"
+            >
+              Leave Meet
+            </button>
+            <small id="meetToolStatus" role="status"></small>
+          </div>
+          <small>
+            In Meet chat, send <code>@Folio share screen</code>,
+            <code>@Folio stop sharing</code> or <code>@Folio leave</code>.
+            <span id="meetPoem" hidden
+              >Try <code>@Folio write me a poem</code>.</span
+            >
+          </small>
+        </div>
         <iframe
           hidden
           id="room"

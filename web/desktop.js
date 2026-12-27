@@ -3,8 +3,17 @@ const ctx = canvas.getContext("2d", { alpha: false });
 const status = document.querySelector("section");
 const retry = document.querySelector("#retry");
 const input = document.querySelector("input");
+const dialog = document.querySelector("dialog");
+const pasteText = document.querySelector("#pasteText");
+const notice = document.querySelector("output");
 const config = { codec: "avc1.42E01F", optimizeForLatency: true };
-let socket;
+let socket, noticeTimer;
+
+function notify(text) {
+  notice.textContent = text;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => (notice.textContent = ""), 3500);
+}
 
 function report(freefall) {
   if (parent !== window) parent.postMessage({ freefall }, location.origin);
@@ -21,6 +30,7 @@ addEventListener("message", (event) => {
 
 function failed(message, reconnect = true) {
   report("disconnected");
+  dialog.close();
   status.hidden = false;
   status.querySelector("p").textContent = message;
   retry.hidden = !reconnect;
@@ -48,6 +58,9 @@ function connect() {
   });
   decoder.configure(config);
   ws.onmessage = ({ data }) => {
+    if (data === "paste sent") return notify("Paste sent to desktop.");
+    if (data === "paste busy") return notify("Desktop busy. Try again.");
+    if (data === "paste error") return notify("Could not paste text.");
     if (typeof data === "string") return report(data.slice(9));
     if (decoder.state !== "configured" || decoder.decodeQueueSize > 30)
       return ws.close();
@@ -98,6 +111,12 @@ canvas.onwheel = (event) => {
   send("wheel " + Math.round(event.deltaX) + " " + Math.round(event.deltaY));
 };
 canvas.onkeyup = canvas.onkeydown = (event) => {
+  // Leave the paste shortcut to the browser so we get a real paste event.
+  if (
+    (event.ctrlKey || event.metaKey) &&
+    (event.key?.toLowerCase() === "v" || event.code === "KeyV")
+  )
+    return;
   event.preventDefault();
   if (event.repeat || !event.code) return;
   const mods =
@@ -108,13 +127,45 @@ canvas.onkeyup = canvas.onkeydown = (event) => {
 };
 canvas.onpointercancel = canvas.onblur = () => send("release");
 
+// Only user-initiated plain text can enter the meeting clipboard.
+function paste(text) {
+  if (!text || text.includes("\0")) return pasteError("Paste plain text only.");
+  const line = "paste " + JSON.stringify(text);
+  if (new TextEncoder().encode(line).length > 16384)
+    return pasteError("Paste a smaller selection (16 KiB limit).");
+  send(line);
+  if (dialog.open) dialog.close();
+}
+function pasteError(message) {
+  if (!dialog.open) return notify(message);
+  pasteText.setCustomValidity(message);
+  pasteText.reportValidity();
+  pasteText.setCustomValidity("");
+}
+canvas.onpaste = input.onpaste = (event) => {
+  event.preventDefault();
+  if (event.isTrusted) paste(event.clipboardData?.getData("text/plain"));
+};
+document.querySelector("#paste").onclick = () => dialog.showModal();
+dialog.querySelector("button").onclick = () => dialog.close();
+dialog.onclose = () => {
+  pasteText.value = "";
+  canvas.focus({ preventScroll: true });
+};
+dialog.querySelector("form").onsubmit = (event) => {
+  event.preventDefault();
+  paste(pasteText.value);
+};
+
 // Touch keyboards can produce text without physical key codes.
 document.querySelector("#type").onclick = () => input.focus();
 input.onbeforeinput = (event) => {
   event.preventDefault();
-  const code = { deleteContentBackward: "Backspace", insertLineBreak: "Enter" }[
-    event.inputType
-  ];
+  if (event.inputType === "insertFromPaste") return;
+  const code = {
+    deleteContentBackward: "Backspace",
+    insertLineBreak: "Enter",
+  }[event.inputType];
   if (code) {
     send("key 1 0 " + code);
     send("key 0 0 " + code);

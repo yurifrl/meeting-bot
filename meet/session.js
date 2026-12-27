@@ -1,4 +1,7 @@
 import { login } from "./login.js";
+import { aloneTimer } from "./alone.js";
+import { readChat } from "./chat.js";
+import { leaveMeeting, receive } from "./tools.js";
 export function meetCode(link) {
   if (typeof link !== "string") return null;
   try {
@@ -34,14 +37,30 @@ export async function monitor(
     return;
   }
   const url = "https://meet.google.com/" + code;
+  const alone = aloneTimer(env);
   const poll = async (stop) => {
-    const expression = `location.origin === 'https://meet.google.com' && location.pathname === '/${code}' && window.folioPoll ? window.folioPoll(${stop}) : {state:'Waiting for Meet'}`;
+    const chat =
+      !stop && s.admitted
+        ? `if (!result.done) { try { result.requests = (${readChat})(); } catch {} }`
+        : "";
+    const expression = `(() => {
+      if (location.origin !== 'https://meet.google.com' || location.pathname !== '/${code}' || !window.folioPoll)
+        return {state:'Waiting for Meet',done:${!!s.admitted}};
+      // A new document must never click Join again on behalf of a departed bot.
+      if (${!!s.admitted} && !window.folioPoll.active)
+        return {state:'Disconnected',done:true};
+      const result = window.folioPoll(${stop});
+      window.folioPoll.active = true;
+      ${chat}
+      return result;
+    })()`;
     const {
       state,
       chunks = [],
       done,
       authFailed,
       otherParticipants,
+      requests = [],
     } = await evaluate(expression);
     s.otherParticipants = otherParticipants;
     if (authFailed) {
@@ -56,6 +75,16 @@ export async function monitor(
       if (pcm.length !== 8192) throw Error("Invalid audio");
       speech.push({ who: "Google Meet", pcm, at: Math.max(0, at) });
       at += 256;
+    }
+    if (!stop && !done && s.admitted) {
+      if (alone(otherParticipants))
+        leaveMeeting(s, "Left Meet after being alone");
+      for (const request of requests) void receive(s, request);
+      if (s.presentation?.status.state === "sharing" && !s.checkingShare) {
+        s.checkingShare = s.presentation.refresh().finally(() => {
+          s.checkingShare = null;
+        });
+      }
     }
     return done;
   };
@@ -84,7 +113,7 @@ export async function monitor(
         s.errors.meet = "Admission timed out";
         break;
       }
-      await Bun.sleep(750);
+      if (!s.stopped) await Bun.sleep(750);
     }
     if (s.stopped) await poll(true);
   } catch {
@@ -95,13 +124,17 @@ export async function monitor(
           : "Meet browser or audio capture failed";
   } finally {
     s.state = "Finishing transcript";
+    s.stopped = true;
+    s.freefall?.close();
     await Promise.all([
+      s.presentation?.close(),
       browser("close").catch(() => {
-        s.errors.meet = "Close the Meet window manually";
+        s.errors.meet = "Could not confirm Meet browser shutdown";
       }),
       speech.end(),
     ]);
     s.state = "Disconnected";
+    s.admitted = false;
     s.finished = true;
   }
 }

@@ -396,6 +396,19 @@ button:disabled {
 #room[hidden] {
   display: none;
 }
+#meetTools .row {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  margin-bottom: 5px;
+}
+#meetTools small {
+  overflow-wrap: anywhere;
+}
+#meetTools code {
+  display: inline-block;
+  color: var(--pine);
+  user-select: all;
+}
 #desktopPanel {
   padding: 12px 4% 0;
 }

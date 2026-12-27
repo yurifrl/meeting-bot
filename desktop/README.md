@@ -7,15 +7,24 @@ The Kubernetes `desktop` target builds [TailRemote 2.5.1](https://github.com/Lew
 - [folio.patch](folio.patch) adds the `--folio-stream` option to the upstream executable. [stream.c](stream.c) runs TailRemote’s Wayland capture, H.264 encoder and input functions against the pod’s headless Sway display. These changes are available under AGPL-3.0.
 - [gateway.js](gateway.js) starts a capture session for each viewer, up to two per desktop. Readiness requires a real keyframe. The gateway accepts a random per-pod key from the [Folio server](../desktops.js). The key stays inside the cluster.
 - The [viewer](../web/desktop.js) uses WebCodecs over the existing HTTPS ingress. This replaces upstream WebRTC signaling and peer pairing for this deployment. It trades direct media delivery for a single private route that works without exposing pod IPs or adding a relay. Each viewer consumes encoder time and server bandwidth.
-- Only the signed-in admin can connect. The browser sends pointer, key and text events. Clipboard, file transfer and desktop audio are outside this integration. The Google account and meeting audio stay with the separate bot.
+- Only the signed-in admin controls pointer, keyboard and clipboard input. A presentation in Meet is read-only. The Google account and meeting audio stay with the separate bot.
+
+## Drive the desktop
+
+Click or tap the target application in the admin desktop. Drag, scroll or type as usual. On touchscreens, tap **Keyboard** to open the on-screen keyboard.
+
+To paste plain text, focus the desktop and press **Ctrl+V** or **⌘V**. On any device you can also select **Paste**, enter or paste the text in the field, then choose **Paste text**. Keep each selection under 16 KiB including JSON encoding. Unicode and line breaks are supported.
+
+The browser sends only what you paste. The gateway uses `wl-copy` in the pod, then TailRemote sends Ctrl+V to the focused application. The text remains on that desktop’s clipboard until replaced or the desktop ends. Everyone watching the presentation can see text pasted into a visible window. Clipboard sync back to your device and file transfer are unavailable.
 
 ## Freefall on the meeting desktop
 
 New desktops enable [Freefall 0.3.2 instant commands](https://github.com/walidboulanouar/freefall/blob/v0.3.2/src/freefall/instant.py) after an offline startup check. [The adapter](actions.py) translates recognized phrases into TailRemote input for the focused application. It runs locally on amd64 and arm64 with no model, external API key, capture portal or extra listening port. The image includes Freefall's license in `/usr/share/doc/freefall`.
 
 - Try `type "Meeting notes"`, `press enter`, `press control+s`, `undo`, `scroll down`, `page up`, `zoom in` or `double click`. Clicks use the current pointer. Use quotes for literal text with punctuation. Commands are limited to 120 characters in the admin page.
-- Choose **Review in Freefall** on a short Google Meet transcript line. The editor strips “Freefall” or “Free fall” at the start when present. Correct any speech recognition errors before pressing **Run**. The Listener uses Folio's existing transcription. Meeting participants cannot trigger input by talking. The desktop receives no raw meeting audio.
-- The switch is shared by both viewers of a desktop. Switching off cancels pending Freefall input and leaves manual controls available. Recreating the desktop restores the default. An unavailable engine leaves manual controls available, too. Unsupported requests such as opening apps or URLs never fall through to another agent.
+- Choose **Review in Freefall** on a short Google Meet transcript line. The editor strips “Freefall” or “Free fall” at the start when present. Correct any speech recognition errors before pressing **Run**. The Listener uses Folio's existing transcription. Addressed Folio requests use the separate [Listener tools](../meet/README.md). The desktop receives no raw meeting audio.
+- The switch is shared by both viewers of a desktop. Switching off cancels pending Freefall input and leaves manual controls available. The server remembers the off switch across desktop replacements for the same meeting. An unavailable engine leaves manual controls available, too. Unsupported requests such as opening apps or URLs never fall through to another agent.
+- The Listener delivers generated text through the pod’s private authenticated `/freefall` endpoint. It checks the switch and its revision before opening each response in a new Mousepad document. The gateway confirms that Sway shows the document before reporting success. Delivery uses no viewer slot, keystrokes or clipboard access. The files are temporary and disappear with the desktop.
 
 ## Build and verify
 

@@ -3,8 +3,13 @@ speechImage: ""
 desktopImage: ""
 adminOrigin: ""
 adminSecret: ""
+freefallProvider: "openrouter:openai/gpt-4.1-mini"
+freefallSecret: ""
+freefallKey: "OPENROUTER_API_KEY"
 databaseSecret: folio-db
 googleSecret: ""
+# Minutes continuously alone before leaving Meet. Accepts fractions up to 1440.
+meetAloneMinutes: 5
 tailnetSecret: ""
 imagePullPolicy: IfNotPresent
 components: [server, transcriber, workspace, speech]

@@ -69,6 +69,8 @@ spec:
           {{- if $meet }}
             - name: FOLIO_MEET_ONLY
               value: "1"
+            - name: FOLIO_MEET_ALONE_MINUTES
+              value: {{ $.Values.meetAloneMinutes | quote }}
             - name: BIND
               value: {{ ternary "0.0.0.0" "127.0.0.1" $admin | quote }}
             - name: CHROME_EXECUTABLE
@@ -83,6 +85,11 @@ spec:
               value: {{ required "desktopImage is required" $.Values.desktopImage | quote }}
             - name: FOLIO_DESKTOP_NAMESPACE
               value: "{{ $.Release.Namespace }}-desktops"
+            - name: FREEFALL_PROVIDER
+              value: {{ $.Values.freefallProvider | quote }}
+            - name: FREEFALL_API_KEY
+              valueFrom:
+                secretKeyRef: {name: {{ default $.Values.adminSecret $.Values.freefallSecret }}, key: {{ $.Values.freefallKey | quote }}, optional: true}
           {{- end }}
           {{- if $.Values.googleSecret }}
             - name: GOOGLE_ACCOUNT_1_EMAIL

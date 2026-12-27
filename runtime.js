@@ -1,4 +1,5 @@
 import { monitor } from "./meet/session.js";
+import { installTools, receive, runTool } from "./meet/tools.js";
 import { transcription } from "./stream.js";
 import { speechFrame } from "./media.js";
 // Local Apple Containers driver. Never pass user-provided commands, or names.
@@ -17,6 +18,8 @@ const browserEnv = Object.fromEntries(
   Object.entries(process.env).filter(
     ([key]) =>
       !key.startsWith("GOOGLE_ACCOUNT_") &&
+      !key.startsWith("FREEFALL_") &&
+      !key.endsWith("_API_KEY") &&
       !["STUDIO_DB", "FOLIO_ADMIN_PASSWORD"].includes(key),
   ),
 );
@@ -161,10 +164,10 @@ async function startDesktop(s) {
   });
   await join(s, "desktop");
 }
-export async function connect(m) {
+export async function connect(m, desktops) {
   if (!enabled || (meetOnly && !m.code)) throw Error("Call type unavailable");
   if (m.closed || m.source !== "local") throw Error("Meeting unavailable");
-  if (sessions.has(m.id)) return;
+  if (sessions.has(m.id) && !sessions.get(m.id).finished) return;
   if (m.code) {
     const s = {
       id: m.id,
@@ -173,10 +176,16 @@ export async function connect(m) {
       state: null,
     };
     sessions.set(m.id, s);
-    const speech = transcription(m.id, () => {
-      s.errors.speech =
-        "Speech processing failed. Check Whisper and reconnect.";
-    });
+    const speech = transcription(
+      m.id,
+      () => {
+        s.errors.speech =
+          "Speech processing failed. Check Whisper and reconnect.";
+      },
+      (text) => {
+        if (desktops) void receive(s, text, true);
+      },
+    );
     const agent = ["agent-browser", "--session", browserName(s, "meet")];
     const command = (...args) =>
       args.includes("--init-script")
@@ -190,6 +199,7 @@ export async function connect(m) {
       );
       return JSON.parse(out).data.result;
     }
+    if (desktops) installTools(s, m.code, command, desktops);
     s.meet = monitor(s, m.code, command, speech, evaluate);
     return;
   }
@@ -228,6 +238,9 @@ export async function connect(m) {
     throw e;
   }
 }
+export function meetingTool(id, name) {
+  return runTool(sessions.get(id), name);
+}
 export function status(id) {
   const s = sessions.get(id);
   if (!s) return { enabled, active: false };
@@ -238,6 +251,9 @@ export function status(id) {
       state: s.state,
       errors: s.errors,
       admitted: !!s.admitted,
+      presentation: s.presentation?.status,
+      freefall: s.freefall?.status,
+      leaveReason: s.leaveReason,
       otherParticipants: s.otherParticipants,
     };
   return {
@@ -259,7 +275,7 @@ export async function disconnect(id, end = false) {
   s.stopped = true;
   if (s.meet) {
     await s.meet;
-    sessions.delete(id);
+    if (sessions.get(id) === s) sessions.delete(id);
     return;
   }
   sessions.delete(id);

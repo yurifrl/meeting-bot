@@ -7,6 +7,7 @@ import {
   meetOnly,
   status,
   connect,
+  meetingTool,
   disconnect,
   access,
 } from "./runtime.js";
@@ -125,12 +126,15 @@ async function route(req, tailnet, server) {
     const id = await create(title, code);
     if (desktops) void desktops.start(id, !!code);
     if ((code || (live && !desktops)) && status(id).enabled)
-      await connect({
-        id,
-        created: Date.now(),
-        code,
-        source: "local",
-      }).catch(console.error);
+      await connect(
+        {
+          id,
+          created: Date.now(),
+          code,
+          source: "local",
+        },
+        desktops,
+      ).catch(console.error);
     return json(id);
   }
   const [, id, op] = path.split("/");
@@ -193,6 +197,12 @@ async function route(req, tailnet, server) {
   }
   const data = await req.json();
   switch (op) {
+    case "tool":
+      if (!admin || !desktops || !m.code || path !== "/" + id + "/tool")
+        return error("Not found", 404);
+      if (!(await meetingTool(id, data.name)))
+        return error("Meet could not confirm the requested action", 409);
+      return json(true);
     case "presence":
       if (!desktops) return error("Desktop disabled", 404);
       desktops.presence(id);
@@ -206,7 +216,7 @@ async function route(req, tailnet, server) {
       if (desktops && (!m.code || !hasGoogle))
         return error("Meet is unavailable", 409);
       if (op === "retry") await disconnect(id);
-      await connect(m);
+      await connect(m, desktops);
       if (desktops) void desktops.start(id, true);
       return json(true);
     case "caller": {

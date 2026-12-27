@@ -6,9 +6,16 @@
     processor,
     requested = false,
     joined = false,
+    done = false,
     lost = false;
   const chunks = [];
   let audible = false;
+  let missingSince;
+  // Meet includes our own presentation in its People count.
+  window.folioPresenting = (find) =>
+    !!find(
+      /^(you['’]re presenting|you are presenting|você está apresentando|stop presenting|stop sharing|parar de apresentar|parar de compartilhar)/i,
+    );
   function attach(track) {
     if (!context || tracks.get(track) || track.readyState === "ended") return;
     const source = context.createMediaStreamSource(new MediaStream([track]));
@@ -64,25 +71,45 @@
     tracks.forEach((_, track) => attach(track));
   }
   window.folioPoll = (stop) => {
+    if (done) return { state: "Disconnected", done: true, chunks: [] };
+    const visible = (node) =>
+      node.getClientRects().length && !node.closest("[data-message-id]");
     const buttons = [
       ...document.querySelectorAll('button,[role="button"]'),
-    ].filter((b) => b.getClientRects().length && !b.disabled);
-    const find = (re) =>
-      buttons.find((b) =>
-        [b.innerText, b.ariaLabel, b.dataset.tooltip].some(
-          (t) => t && re.test(t.trim()),
+    ].filter((b) => visible(b) && !b.disabled);
+    const labels = (button) =>
+      [
+        button.innerText,
+        button.ariaLabel,
+        button.dataset.tooltip,
+        ...(button.getAttribute("aria-labelledby")?.split(/\s+/) ?? []).map(
+          (id) => document.getElementById(id)?.textContent,
         ),
-      );
-    const leave = find(/^(leave call|sair da chamada|sair da ligação)/i);
+      ].filter(Boolean);
+    const find = (re) =>
+      buttons.find((b) => labels(b).some((t) => re.test(t.trim())));
+    const leave = find(/^(leave call|sair da chamada|sair da ligação)$/i);
+    // Once messages are visible, page text includes arbitrary participant input.
+    const prejoin =
+      joined || document.querySelector("[data-message-id]")
+        ? ""
+        : document.body.innerText;
     const ended =
       /you left the meeting|you.ve been removed|you can.t join this|request to join was denied|meeting has ended|você saiu da reunião|você não pode participar|reunião terminou/i.test(
-        document.body.innerText,
+        prejoin,
       );
-    if (lost) throw Error("Capture overflow");
+    if (joined && !leave && !stop) {
+      missingSince ??= Date.now();
+      if (Date.now() - missingSince < 5000)
+        return { state: "Checking Meet connection", chunks: chunks.splice(0) };
+    } else missingSince = undefined;
     if (stop || ended || (joined && !leave)) {
+      done = true;
       context?.close();
+      if (stop && joined) leave?.click();
       return { state: "Disconnected", done: true, chunks: chunks.splice(0) };
     }
+    if (lost) throw Error("Capture overflow");
     // Meet can show the hang-up button while this prompt still blocks entry.
     const deny = find(
       /^(negar (?:o )?acesso ao microfone e à câmera|deny (?:access to )?(?:your )?(?:microphone|mic) and camera(?: access)?)$/i,
@@ -91,45 +118,41 @@
       deny.click();
       return { state: "Joining with microphone and camera off" };
     }
-    if (
-      /ainda tentando participar|still trying to join/i.test(
-        document.body.innerText,
-      )
-    )
+    if (/ainda tentando participar|still trying to join/i.test(prejoin))
       return { state: "Meet is still trying to join" };
     if (leave) {
-      // The participant count includes the bot. An unavailable roster is
-      // different from positive evidence that everyone else left.
-      const people = find(/^(show everyone|people|mostrar todos|pessoas)/i);
-      const count = /\b(\d+)\b/.exec(
-        [
-          people?.ariaLabel,
-          people?.innerText,
-          people?.parentElement?.innerText,
-        ].join(" "),
-      )?.[1];
-      const alone =
-        /you.re the only one here|you.re the only one in the call|só você está aqui|você é a única pessoa/i.test(
-          document.body.innerText,
+      // Meet counts our own presentation as another participant.
+      const people = find(/^(show everyone|people|mostrar todos|pessoas)\b/i);
+      const count =
+        people &&
+        Number(
+          labels(people)
+            .map((text) => /(?:^|[\s(])(\d+)\)?$/.exec(text.trim())?.[1])
+            .find(Boolean),
         );
+      const presenting = window.folioPresenting(find);
+      const self = presenting ? 2 : 1;
+      const known = Number.isSafeInteger(count) && count >= self;
+      const otherParticipants = known ? count > self : undefined;
+      const inCall =
+        known &&
+        find(
+          /^(chat com todos|chat with everyone|in-call messages|detalhes da reunião|meeting details)$/i,
+        ) &&
+        [...document.querySelectorAll("[data-participant-id]")].some(visible);
       const liveAudio = [...tracks.keys()].some(
         (track) => track.readyState === "live" && !track.muted,
       );
-      const otherParticipants = count
-        ? Number(count) > 1
-        : alone
-          ? false
-          : liveAudio || undefined;
       if (!context) start();
       if (context.state !== "running") context.resume();
-      if (!liveAudio) {
-        audible = false;
+      if (!liveAudio) audible = false;
+      if (!liveAudio && !inCall) {
         if (!joined) chunks.length = 0;
         return {
           state: joined
             ? "Waiting for incoming audio"
             : "Checking Meet connection",
-          otherParticipants,
+          otherParticipants: joined ? otherParticipants : undefined,
           chunks: chunks.splice(0),
         };
       }
