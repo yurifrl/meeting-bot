@@ -50,14 +50,87 @@ COPY --chown=ubuntu board.py version lab.sh /opt/folio/
 ENTRYPOINT ["/usr/bin/tini","--"]
 CMD ["dbus-run-session","--","bash","/opt/folio/lab.sh"]
 
-FROM x11 AS agent-lab
+FROM x11 AS agent-runtime
+USER root
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+ libnss3 libxss1 libgbm1 libpipewire-0.3-0t64 && rm -rf /var/lib/apt/lists/*
+USER ubuntu
+
+# Freefall v0.3.2 ships an x86-only AppImage. Build both halves natively
+# for ARM64, retaining its Linux launcher and loopback-only server defaults.
+FROM scratch AS freefall-source
+ADD --checksum=sha256:69aee1d64dd06882d5d44098fb7bec14122875d0f43bcfa56da27fb7dc80bf2f \
+ https://codeload.github.com/walidboulanouar/freefall/tar.gz/refs/tags/v0.3.2 /freefall.tar.gz
+
+FROM rust:1.98.1-slim-bookworm AS freefall-client
+RUN test "$(dpkg --print-architecture)" = arm64 && apt-get update && \
+ apt-get install -y --no-install-recommends libpipewire-0.3-dev clang pkg-config && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY --from=freefall-source /freefall.tar.gz /tmp/
+RUN tar xzf /tmp/freefall.tar.gz --strip-components=1 && \
+ cargo build --release --locked --jobs 2 --manifest-path clients/Cargo.toml -p freefall-linux --features pipewire && \
+ install -D -s clients/target/release/freefall-linux /out/usr/bin/freefall-linux && \
+ install -m 755 clients/linux/packaging/AppRun /out/AppRun && \
+ install -Dm644 LICENSE /out/LICENSE && mkdir -p /out/usr/share/freefall && touch /out/usr/share/freefall/needs-libpipewire
+
+FROM base AS freefall-python
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+ ca-certificates python3-venv && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY --from=freefall-source /freefall.tar.gz /tmp/
+RUN tar xzf /tmp/freefall.tar.gz --strip-components=1 && \
+ python3 -m venv /usr/local/lib/freefall/python && \
+ /usr/local/lib/freefall/python/bin/python3 -I -m pip install --no-cache-dir --no-compile \
+ --only-binary=:all: --no-binary=freefall .
+
+FROM agent-runtime AS freefall-arm64
+COPY --from=freefall-python /usr/local/lib/freefall /usr/local/lib/freefall
+COPY --from=freefall-client /out/ /usr/local/lib/freefall/
+USER root
+RUN ln -s /usr/local/lib/freefall/AppRun /usr/local/bin/freefall
+USER ubuntu
+RUN freefall brain --help >/dev/null
+# The upstream client prints usage and exits 2 on --help.
+RUN freefall client --help 2>&1 | grep -q '^usage:'
+
+FROM agent-runtime AS agent-lab-amd64
 USER root
 COPY install-agents.sh /opt/folio/
-RUN test "$(dpkg --print-architecture)" = amd64 && apt-get update && \
- DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
- libnss3 libxss1 libgbm1 libpipewire-0.3-0t64 squashfs-tools && \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends squashfs-tools && \
  bash /opt/folio/install-agents.sh && rm -rf /var/lib/apt/lists/*
 USER ubuntu
+
+# Package the locked Linux app with the ARM64 version of its Electron runtime.
+FROM node:24-bookworm-slim AS opensky-build
+RUN test "$(dpkg --print-architecture)" = arm64 && apt-get update && \
+ apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*
+WORKDIR /out/resources/app
+ADD --checksum=sha256:db8ae3de4b691f7640b6be8e71bd178fa5e480d4cc7bbb66e5f9344a7f177a12 \
+ https://codeload.github.com/saadkamal/opensky/tar.gz/refs/tags/v0.9.18 /tmp/opensky.tar.gz
+RUN tar xzf /tmp/opensky.tar.gz --strip-components=1 opensky-0.9.18/app opensky-0.9.18/assets \
+ opensky-0.9.18/.npmrc opensky-0.9.18/package.json opensky-0.9.18/package-lock.json opensky-0.9.18/LICENSE \
+ opensky-0.9.18/packaging/omarchy/opensky.lua && \
+ npm ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund && \
+ rm -rf node_modules/koffi node_modules/@koromix node_modules/@tesseract.js-data/eng/4.0.0 && \
+ cp LICENSE assets/icon.png packaging/omarchy/opensky.lua /out/resources/
+ADD --checksum=sha256:34f0aa414768e9703a00dc64fcd9e318ed4a65fa182e4ccac5e6b2e86c1121a8 \
+ https://github.com/electron/electron/releases/download/v45.7.0/electron-v45.7.0-linux-arm64.zip /tmp/electron.zip
+RUN unzip -q /tmp/electron.zip -d /out && mv /out/electron /out/opensky && rm /out/resources/default_app.asar
+
+FROM agent-runtime AS opensky-arm64
+COPY --from=opensky-build /out/ /usr/local/lib/opensky/
+USER root
+RUN ln -s /usr/local/lib/opensky/opensky /usr/local/bin/opensky
+USER ubuntu
+RUN ELECTRON_RUN_AS_NODE=1 opensky -e 'if (process.arch !== "arm64") process.exit(1)'
+
+FROM opensky-arm64 AS agent-lab-arm64
+COPY --from=freefall-arm64 /usr/local/lib/freefall /usr/local/lib/freefall
+USER root
+RUN ln -s /usr/local/lib/freefall/AppRun /usr/local/bin/freefall
+USER ubuntu
+
+FROM agent-lab-${TARGETARCH} AS agent-lab
 
 FROM x11 AS lab
 USER root

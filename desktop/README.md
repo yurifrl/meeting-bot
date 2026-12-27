@@ -23,7 +23,32 @@ The [image recipe](Dockerfile), [compositor settings](sway.conf), startup script
 
 ## OpenSky and Freefall on Linux
 
-The optional `agent-lab` target uses the lab's X11 display and PulseAudio devices. The [installer](install-agents.sh) verifies the Linux x86-64 releases of [OpenSky 0.9.18](https://github.com/saadkamal/opensky/releases/tag/v0.9.18) and [Freefall 0.3.2](https://github.com/walidboulanouar/freefall/releases/tag/v0.3.2). Both stay out of the published TailRemote desktop and the default DeskDive lab.
+These optional images share the X11 display and PulseAudio devices. The published TailRemote desktop and default DeskDive lab remain separate.
+
+| Docker target | Linux platforms | Applications |
+| --- | --- | --- |
+| `opensky-arm64` | arm64 | [OpenSky 0.9.18](https://github.com/saadkamal/opensky/releases/tag/v0.9.18) |
+| `freefall-arm64` | arm64 | [Freefall 0.3.2](https://github.com/walidboulanouar/freefall/releases/tag/v0.3.2) client and server |
+| `agent-lab` | amd64, arm64 | Both |
+
+On ARM64, the build packages OpenSky's locked production dependencies with Electron 45.7.0 for Linux ARM64. It compiles Freefall's Rust client with PipeWire and installs the Python server in a private virtual environment. On amd64, the [installer](install-agents.sh) verifies and unpacks the upstream binary releases.
+
+### ARM64
+
+Build from the repository root and run the [offline checks](test-agents.sh). Each test starts a virtual screen, checks the native executable headers and verifies the selected app. Freefall sends only the disposable display to its scripted local server in dry-run mode.
+
+```sh
+for app in opensky freefall; do
+  docker build --platform linux/arm64 --target "$app-arm64" -t "folio-$app:arm64" desktop
+  docker run --rm -i --platform linux/arm64 --network none "folio-$app:arm64" \
+    dbus-run-session -- bash -s -- "$app" < desktop/test-agents.sh
+done
+docker build --platform linux/arm64 --target agent-lab -t folio-agent-lab:arm64 desktop
+docker run --rm -i --platform linux/arm64 --network none folio-agent-lab:arm64 \
+  dbus-run-session -- bash -s < desktop/test-agents.sh
+```
+
+### AMD64
 
 Run the following from the repository root on a host with space for an amd64 build. The test desktop has no network, host display, meeting credentials or external model. It starts with a blank profile.
 
