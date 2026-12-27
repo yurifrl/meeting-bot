@@ -455,6 +455,11 @@ button:disabled {
 #feed:not([data-freefall]) .review {
   display: none;
 }
+#feed .review {
+  color: var(--pine);
+  padding: 4px 7px;
+  font-size: 12px;
+}
 #connectRow {
   margin: 0 0 16px;
   color: var(--soft);

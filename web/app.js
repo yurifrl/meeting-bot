@@ -363,7 +363,7 @@ function freefallState(state) {
   if (!on) command.value = "";
   result.textContent =
     on && m.googleMeet
-      ? "Say “Freefall, scroll down” in Meet, then review it in the transcript."
+      ? "Use Review in Freefall on a short Meet transcript line, then edit it here."
       : "";
 }
 function requestFreefall(request) {
@@ -509,7 +509,8 @@ function render() {
     dateStyle: "medium",
     timeStyle: "short",
   });
-  $("#count").textContent = m.segments.length + " entries";
+  $("#count").textContent =
+    m.segments.length === 1 ? "1 entry" : m.segments.length + " entries";
   for (const s of ["#input", "#end", "#edit", "#add"]) $(s).hidden = m.closed;
   const { notes, canvas } = m.docs;
   if (nameKey !== notes.revision) {
@@ -557,8 +558,9 @@ function render() {
         el("small", time(s.ms) + " " + (s.lang || "").toUpperCase()),
         el("p", s.body),
       );
-      // Meet mixes all speakers. A wake phrase only proposes a command.
-      const phrase = s.body.trim().match(/^free\s?fall[,.:!?]?\s+(.+)$/i)?.[1];
+      // Meet mixes all speakers and Whisper can miss the name. A line
+      // can populate the editor, but only the signed-in admin can run it.
+      const phrase = s.body.trim().replace(/^free\s?fall[,.:!?]?\s+/i, "");
       if (
         m.googleMeet &&
         s.speaker === "Google Meet" &&

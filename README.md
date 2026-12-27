@@ -8,7 +8,7 @@ Each meeting gets a new, temporary desktop pod. The existing gateway handles tai
 
 The [TailRemote desktop](desktop/README.md) opens in the admin page. Its headless Sway display streams H.264 through Folio’s authenticated WebSocket. Use a browser with H.264 WebCodecs support. Click the desktop to type, or tap **Keyboard** on a touchscreen.
 
-**Freefall** starts on for each new desktop. OpenSky and DeskDive stay off. Enter a local command such as `type "Hello"`, `scroll down` or `press control+s` and choose **Run**. In Meet, say “Freefall, scroll down” and select **Review in Freefall** beside the transcript line. Check the command before pressing **Run**. The switch below the desktop affects all viewers of that desktop and survives page reloads.
+**Freefall** starts on for each new desktop. OpenSky and DeskDive stay off. Enter a local command such as `type "Hello"`, `scroll down` or `press control+s` and choose **Run**. In Meet, say “scroll down” and select **Review in Freefall** beside the transcript line. The name “Freefall” is optional. Check the command before pressing **Run**. The switch below the desktop affects all viewers of that desktop and survives page reloads.
 
 Ending the meeting deletes its pod. When Google Meet reports the bot is alone, Folio waits 90 seconds before cleanup. For a desktop-only meeting the timer starts when the last visible admin page stops reporting presence. Use **Start desktop** to get a fresh desktop. Desktop files disappear when the pod stops, including on a Folio server restart. Notes and transcripts live in PostgreSQL on a separate persistent volume.
 
