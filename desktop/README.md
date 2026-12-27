@@ -20,3 +20,31 @@ docker run --rm --network none --memory 768m --cpus 1 \
 ```
 
 The [image recipe](Dockerfile), [compositor settings](sway.conf), startup scripts and all modifications live in this directory. The separate `lab` target supports the older Mac DeskDive board and is never selected by the Kubernetes release.
+
+## OpenSky and Freefall on Linux
+
+The optional `agent-lab` target uses the lab's X11 display and PulseAudio devices. The [installer](install-agents.sh) verifies the Linux x86-64 releases of [OpenSky 0.9.18](https://github.com/saadkamal/opensky/releases/tag/v0.9.18) and [Freefall 0.3.2](https://github.com/walidboulanouar/freefall/releases/tag/v0.3.2). Both stay out of the published TailRemote desktop and the default DeskDive lab.
+
+Run the following from the repository root on a host with space for an amd64 build. The test desktop has no network, host display, meeting credentials or external model. It starts with a blank profile.
+
+```sh
+docker build --platform linux/amd64 --target agent-lab -t folio:agent-lab desktop
+docker run --rm -d --platform linux/amd64 --network none --name folio-agents folio:agent-lab
+docker exec folio-agents timeout 30 sh -c 'until pactl get-default-source 2>/dev/null | grep -qx meeting.monitor; do sleep 1; done'
+docker exec -d folio-agents opensky --ozone-platform=x11 --disable-gpu --disable-dev-shm-usage
+docker exec folio-agents timeout 30 xdotool search --sync --onlyvisible --name Opensky
+docker exec -d folio-agents freefall brain --only-named-hosted --provider fake:demo --stt fake:demo
+```
+
+Once the server starts, run the following **only in this disposable offline lab**. The `--yes` flag allows the client to send the virtual screen to the scripted server on loopback. The dry run checks capture and command handling without real input or a model key.
+
+```sh
+docker exec folio-agents freefall client --mode dry-run --yes --text "Describe this desktop" --seconds 10
+docker stop folio-agents
+```
+
+### Compatibility with the meeting desktop
+
+- On X11, OpenSky passed its screen check and typed into Mousepad using a local command. Its Linux package needs extra setup for voice. [Experimental Sway mode](https://github.com/saadkamal/opensky/blob/v0.9.18/docs/linux.md#niri-and-sway) limits commands to scrolling, screenshots, opening apps and labels. The screenshot command failed its focus check in the headless lab.
+- Freefall captured X11 in dry-run mode. Its [native Wayland client](https://github.com/walidboulanouar/freefall/blob/v0.3.2/clients/linux/src/lib.rs#L10-L14) requires a screen capture portal and PipeWire. The minimal Sway pod lacks that portal.
+- The separate [Freefall server](https://github.com/walidboulanouar/freefall/blob/v0.3.2/protocol/freefall-protocol.v1.json#L6-L25) accepted a 1280 × 720 Sway JPEG and synthetic audio from `meeting.monitor` resampled to 24 kHz mono PCM16. Scripted speech and planning produced five dry-run commands. A live Meet feed, real speech recognition and authorized execution still need integration.

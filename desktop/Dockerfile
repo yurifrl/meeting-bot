@@ -36,8 +36,8 @@ USER 1000:1000
 ENTRYPOINT ["/usr/bin/tini","--"]
 CMD ["bash","/opt/folio/boot.sh"]
 
-# Only the local desktop lab needs the automation driver.
-FROM base AS lab
+# The local labs share an X11 desktop and virtual meeting audio.
+FROM base AS x11
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
  ca-certificates curl openbox xvfb python3-tk fonts-dejavu-core \
  dbus-x11 pulseaudio pulseaudio-utils libasound2-plugins libxdo3 libxtst6 libxrandr2 libxkbcommon-x11-0 \
@@ -50,6 +50,16 @@ COPY --chown=ubuntu board.py version lab.sh /opt/folio/
 ENTRYPOINT ["/usr/bin/tini","--"]
 CMD ["dbus-run-session","--","bash","/opt/folio/lab.sh"]
 
+FROM x11 AS agent-lab
+USER root
+COPY install-agents.sh /opt/folio/
+RUN test "$(dpkg --print-architecture)" = amd64 && apt-get update && \
+ DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+ libnss3 libxss1 libgbm1 libpipewire-0.3-0t64 squashfs-tools && \
+ bash /opt/folio/install-agents.sh && rm -rf /var/lib/apt/lists/*
+USER ubuntu
+
+FROM x11 AS lab
 USER root
 RUN case "$(uname -m)" in \
  aarch64) digest=a779def48c5e4b6a57bf46b86e6bbbeb66deb7ae17766f47674a1f1da9d5843c ;; \
