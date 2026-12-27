@@ -15,7 +15,12 @@ try {
     credentials: await res.json(),
     shared: true,
   });
-  viewer.scaleViewport = true;
+  // Refit when the iframe returns to a previously used size, including full screen.
+  function fit() {
+    viewer.scaleViewport = true;
+  }
+  fit();
+  window.addEventListener("resize", fit);
   viewer.clipViewport = false;
   viewer.addEventListener("disconnect", () => {
     reconnect.hidden = false;

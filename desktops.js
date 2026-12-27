@@ -113,13 +113,19 @@ export function desktopPool(pods, image, connection, now = Date.now) {
     return now() - entry.seen >= idleMs;
   }
   async function sync() {
+    // A slow Kubernetes API must not keep an empty meeting accessible.
+    for (const [id, entry] of desired) {
+      if (!idle(id, entry)) continue;
+      expire(entry);
+      desired.delete(id);
+    }
     const list = await pods.list();
-    const existing = new Map();
+    const existing = new Set();
     for (const pod of list) {
       const { labels, name, deletionTimestamp } = pod.metadata;
       const id = labels?.meeting;
       if (labels?.app !== role || !id || name !== nameFor(id)) continue;
-      existing.set(id, pod);
+      existing.add(id);
       const entry = desired.get(id);
       if (
         !entry ||
@@ -128,6 +134,10 @@ export function desktopPool(pods, image, connection, now = Date.now) {
             (e) => e.name === "FOLIO_VNC_PASSWORD",
           )?.value
       ) {
+        if (entry) {
+          expire(entry);
+          entry.state = "starting";
+        }
         if (!deletionTimestamp) await pods.remove(pod);
         continue;
       }
@@ -145,21 +155,17 @@ export function desktopPool(pods, image, connection, now = Date.now) {
       );
       const ip = pod.status?.podIP;
       entry.ip = ready && isIPv4(ip) ? ip : null;
+      if (!entry.ip) expire(entry);
       entry.state = entry.ip
         ? "ready"
         : pod.status?.containerStatuses?.[0]?.state?.waiting?.reason ||
           "starting";
     }
     for (const [id, entry] of desired) {
-      if (idle(id, entry)) {
-        expire(entry);
-        desired.delete(id);
-        if (existing.has(id)) await pods.remove(existing.get(id));
-      } else if (!existing.has(id)) {
-        if (entry.ip) expire(entry);
-        entry.state = "starting";
-        await pods.create(desktopPod(id, image, entry.password));
-      }
+      if (existing.has(id)) continue;
+      expire(entry);
+      entry.state = "starting";
+      await pods.create(desktopPod(id, image, entry.password));
     }
   }
   function reconcile() {
@@ -167,9 +173,11 @@ export function desktopPool(pods, image, connection, now = Date.now) {
       running = sync()
         .catch((e) => {
           console.error("Desktop reconciliation failed", e.message);
+          // An existing authenticated socket is already connected to its pod.
+          // Block new connections until the next successful readiness check.
           for (const entry of desired.values()) {
-            expire(entry);
-            entry.state = "unavailable";
+            entry.ip = null;
+            entry.state = "checking";
           }
         })
         .finally(() => {

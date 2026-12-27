@@ -357,10 +357,16 @@ $("#startDesktop").onclick = async () => {
   }
 };
 function renderDesktop() {
-  const show = !m.closed && m.desktop === "ready";
+  const checking = m.desktop === "checking";
+  const show =
+    !m.closed &&
+    (m.desktop === "ready" || (checking && desktop.hasAttribute("src")));
   $("#desktopPanel").hidden = m.closed;
-  $("#desktopState").textContent =
-    m.desktop === "starting" ? "Starting…" : m.desktop;
+  $("#desktopState").textContent = checking
+    ? "Checking status…"
+    : m.desktop === "starting"
+      ? "Starting…"
+      : m.desktop;
   $("#startDesktop").hidden = m.desktop !== "stopped";
   $("#expandDesktop").hidden = !show;
   desktop.hidden = !show;

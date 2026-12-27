@@ -61,6 +61,15 @@ agent-browser wait --fn '(() => {
   return new Uint32Array(pixels.buffer).some((value, _, row) => value !== row[0]);
 })()' --timeout 45000
 echo 'Authenticated noVNC received the desktop framebuffer'
+for size in 375x812 1600x1200; do
+  agent-browser set viewport "${size%x*}" "${size#*x}"
+  agent-browser wait --fn '(() => {
+    const frame = document.querySelector("#desktop");
+    const canvas = frame.contentDocument?.querySelector("canvas");
+    return canvas && Math.abs(canvas.getBoundingClientRect().width - frame.clientWidth) < 3;
+  })()' --timeout 10000
+done
+echo 'Desktop scaled to phone width and back'
 [[ "$(kubectl -n folio-desktops get pods -l app=folio-desktop -o name | wc -l)" == 1 ]]
 meeting=${pod#pod/folio-}
 [[ "$(curl --cacert cert.pem -sS -o /dev/null -w '%{http_code}' "$url/$meeting/desktop")" == 401 ]]
