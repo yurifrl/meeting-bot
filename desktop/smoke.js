@@ -8,40 +8,29 @@ if ((await fetch(endpoint)).status !== 403) throw Error("Unprotected Freefall");
 async function state() {
   return (await fetch(endpoint, { headers })).json();
 }
-async function deliver(revision, text, expected) {
+async function deliver(revision, task, expected) {
   const res = await fetch(endpoint, {
     method: "POST",
     headers: { ...headers, "Content-Type": "application/json" },
-    body: JSON.stringify({ revision, text }),
+    body: JSON.stringify({ revision, task }),
   });
   if (res.status !== expected)
     throw Error(
       "Freefall delivery returned " + res.status + ", expected " + expected,
     );
 }
-const documents = () => [
-  ...new Bun.Glob("Folio-*.txt").scanSync(process.env.HOME),
-];
 const initial = await state();
 if (!initial.enabled) throw Error("Freefall unavailable");
-async function verifyDocuments() {
+async function verifyTasks() {
   const { enabled, revision } = await state();
   if (!enabled || revision === initial.revision) throw Error("Stale switch");
   await deliver(initial.revision, "Stale", 409);
   await deliver(revision, "  ", 400);
   await deliver(revision, "bad\0text", 400);
-  if (documents().length) throw Error("Rejected text left files behind");
-  const first = "Olá, Folio!\nfreefall off\nkey 1 2 KeyV";
-  await deliver(revision, first, 200);
-  const [name] = documents();
-  await deliver(revision, "Second document", 200);
-  if (
-    documents().length !== 2 ||
-    (await Bun.file(process.env.HOME + "/" + name).text()) !== first ||
-    !(await state()).enabled
-  )
-    throw Error("Text was overwritten or interpreted");
-  console.log("Freefall opened two independent Mousepad documents");
+  await deliver(revision, "open a browser", 503);
+  console.log(
+    "Unauthenticated, stale, disabled and unconfigured tasks rejected",
+  );
 }
 
 const ws = new WebSocket(url, { headers });
@@ -88,7 +77,7 @@ ws.onmessage = async ({ data }) => {
   console.log(
     "Freefall switch, unsafe input rejection and plain-text paste verified",
   );
-  await verifyDocuments();
+  await verifyTasks();
   ws.close();
   process.exit(0);
 };

@@ -80,10 +80,50 @@ test("one isolated pod per meeting and access only when ready", async () => {
   expect(creates()).toBe(1);
   const pod = [...pods.values()][0];
   expect(pod.spec.automountServiceAccountToken).toBe(false);
-  const container = pod.spec.containers[0];
-  expect(container.env).toEqual([
-    { name: "FOLIO_DESKTOP_KEY", value: expect.any(String) },
+  expect(pod.spec.restartPolicy).toBe("Never");
+  expect(pod.spec.dnsConfig).toBeUndefined();
+  expect(pod.spec.dnsPolicy).not.toBe("None");
+  expect(
+    pod.metadata.annotations["kubectl.kubernetes.io/default-container"],
+  ).toBe("desktop");
+  expect(pod.spec.securityContext.fsGroup).toBe(1000);
+  expect(pod.spec.containers.map((c) => c.name)).toEqual([
+    "gateway",
+    "desktop",
   ]);
+  const [container, desktop] = pod.spec.containers;
+  const runtime = { name: "XDG_RUNTIME_DIR", value: "/tmp/folio/runtime" };
+  expect(desktop.env).toEqual([runtime]);
+  expect(desktop.image).toBe(container.image);
+  expect(desktop.volumeMounts).toEqual([
+    { name: "runtime", mountPath: "/tmp/folio" },
+  ]);
+  expect(container.volumeMounts).toEqual(desktop.volumeMounts);
+  expect(container.env).toContainEqual(runtime);
+  expect(container.env[0]).toEqual({
+    name: "FOLIO_DESKTOP_KEY",
+    value: expect.any(String),
+  });
+  expect(container.env).toContainEqual({
+    name: "FREEFALL_PROVIDER",
+    value: process.env.FREEFALL_PROVIDER || "openrouter:openai/gpt-4.1-mini",
+  });
+  expect(container.env).toContainEqual({
+    name: "FREEFALL_API_KEY",
+    valueFrom: {
+      secretKeyRef: {
+        name: process.env.FREEFALL_SECRET || "folio-freefall",
+        key: process.env.FREEFALL_KEY || "OPENROUTER_API_KEY",
+        optional: true,
+      },
+    },
+  });
+  for (const c of pod.spec.containers) {
+    expect(c.securityContext.allowPrivilegeEscalation).toBe(false);
+    expect(c.securityContext.capabilities.drop).toEqual(["ALL"]);
+    expect(c.startupProbe.tcpSocket.port).toBe(8080);
+    expect(c.livenessProbe).toBeDefined();
+  }
   expect(container.readinessProbe.tcpSocket.port).toBe(8080);
   expect(JSON.stringify(pod.metadata)).not.toContain(container.env[0].value);
   expect(pool.upgrade(id, {}, {}, () => true).status).toBe(403);
@@ -357,7 +397,7 @@ test("readiness and admin access fail closed on API loss", async () => {
   expect(pool.upgrade(id, {}, {}, () => true).status).toBe(403);
 });
 
-test("Freefall responses stay bound to one private pod and its switch revision", async () => {
+test("Freefall requests stay bound to one private pod and its switch revision", async () => {
   const { pool, pods, call, advance } = setup();
   await pool.start(id, true);
   const pod = pods.get("folio-" + id);
@@ -369,16 +409,20 @@ test("Freefall responses stay bound to one private pod and its switch revision",
   const fetcher = spyOn(globalThis, "fetch").mockImplementation(
     async (_, options) =>
       Response.json(
-        options.method === "GET" ? { enabled: true, revision: 3 } : true,
+        options.method === "GET"
+          ? { enabled: true, revision: 3, configured: true }
+          : { status: "done", actions: 3 },
       ),
   );
   try {
     const signal = new AbortController().signal;
-    await expect(pool.freefall("other", signal)).rejects.toThrow(
+    await expect(pool.freefall("other", "test", signal)).rejects.toThrow(
       "Desktop changed",
     );
-    const publish = await pool.freefall(id, signal);
-    await publish("plain text");
+    expect(await pool.freefall(id, "open a browser", signal)).toEqual({
+      status: "done",
+      actions: 3,
+    });
     const [url, options] = fetcher.mock.calls.at(-1);
     expect(url).toBe("http://10.244.0.21:8080/freefall");
     expect(options.redirect).toBe("error");
@@ -387,7 +431,7 @@ test("Freefall responses stay bound to one private pod and its switch revision",
     );
     expect(JSON.parse(options.body)).toEqual({
       revision: 3,
-      text: "plain text",
+      task: "open a browser",
     });
     let client;
     pool.upgrade(
@@ -413,7 +457,9 @@ test("Freefall responses stay bound to one private pod and its switch revision",
       name: "FOLIO_FREEFALL_OFF",
       value: "1",
     });
-    await expect(publish("stale")).rejects.toThrow("Desktop changed");
+    await expect(pool.freefall(id, "stale", signal)).rejects.toThrow(
+      "Desktop changed",
+    );
     expect(fetcher).toHaveBeenCalledTimes(2);
   } finally {
     fetcher.mockRestore();

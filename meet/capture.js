@@ -182,7 +182,7 @@
       if (name?.getClientRects().length || find(/^(sign in|fazer login)$/i))
         return { authFailed: true };
       const join = find(
-        /^(ask to join|join now|pedir para participar|participar agora|solicitar participação)$/i,
+        /^(ask to join|join now|pedir para participar|participar agora|solicitar participação|mudar sem usar o microfone e a câmera|switch without (?:using )?(?:the )?(?:microphone|mic) and camera)$/i,
       );
       if (join) {
         requested = true;

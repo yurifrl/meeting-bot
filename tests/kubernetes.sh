@@ -51,7 +51,7 @@ for attempt in {1..20}; do
   if [[ -n "$pod" ]]; then break; fi
   sleep 1
 done
-kubectl -n folio-desktops logs -f "$pod" --pod-running-timeout=75s > "$RUNNER_TEMP/desktop.log" 2>&1 &
+kubectl -n folio-desktops logs -f "$pod" --all-containers --pod-running-timeout=75s > "$RUNNER_TEMP/desktop.log" 2>&1 &
 agent-browser wait '#desktop[src]' --timeout 90000
 agent-browser wait --fn '(() => {
   const page = document.querySelector("#desktop").contentDocument;
@@ -132,4 +132,11 @@ meeting=${pod#pod/folio-}
 [[ "$(curl --cacert cert.pem -sS -o /dev/null -w '%{http_code}' "$url/$meeting/desktop")" == 401 ]]
 [[ "$(curl --cacert cert.pem -sS -o /dev/null -w '%{http_code}' -H "Origin: $url" -H "Upgrade: websocket" "$url/$meeting/stream")" == 401 ]]
 agent-browser close
+# Freefall must be able to drive the desktop without an admin viewer.
+kubectl -n folio-desktops exec "$pod" -c gateway -- /opt/folio/start-gateway.sh --test
+kubectl -n folio-desktops exec "$pod" -c desktop -- sh -ec '
+  test -z "${FREEFALL_API_KEY:-}${FOLIO_DESKTOP_KEY:-}${GOOGLE_ACCOUNT_1_PASSWORD:-}"
+  grep -qx "Freefall checked" "$HOME"/Folio-*.txt
+'
+echo "Freefall saw and operated the separate desktop with admin closed"
 kubectl -n folio-desktops wait --for=delete "$pod" --timeout=140s

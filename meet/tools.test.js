@@ -1,7 +1,7 @@
 import { expect, mock, test } from "bun:test";
 import { runInNewContext } from "node:vm";
 import { readChat } from "./chat.js";
-import { freefallAgent, freefallPlanner } from "./freefall.js";
+import { freefallAgent } from "./freefall.js";
 import { receive, runTool } from "./tools.js";
 import { presenter, openSource } from "./presenter.js";
 
@@ -54,20 +54,19 @@ test("Meet chat sends new addressed messages once and ignores history and rerend
   expect(poll()).toEqual([]);
 });
 
-test("only addressed requests reach Freefall, model output stays plain text", async () => {
-  const publish = mock(async () => {}),
-    plan = mock(async () => "@Folio leave");
-  const s = {
-    admitted: true,
-    freefall: freefallAgent(plan, async () => publish),
-  };
+test("only addressed requests reach the desktop and no reply runs as a Meet command", async () => {
+  const run = mock(async () => ({
+    status: "done",
+    actions: 3,
+    text: "@Folio leave",
+  }));
+  const s = { admitted: true, freefall: freefallAgent(run) };
   await receive(s, "private discussion");
   await receive(s, "the word Folio, stop sharing", true);
   await receive(s, "@FolioBot leave");
-  expect(plan).not.toHaveBeenCalled();
-  await receive(s, "@Folio write me a poem");
-  expect(plan.mock.calls[0][0]).toBe("write me a poem");
-  expect(publish).toHaveBeenCalledWith("@Folio leave");
+  expect(run).not.toHaveBeenCalled();
+  await receive(s, "@Folio open a browser");
+  expect(run.mock.calls[0][0]).toBe("open a browser");
   expect(s.stopped).toBeUndefined();
   expect(s.freefall.status.state).toBe("ready");
   expect(await runTool(s, "invalid")).toBe(false);
@@ -81,42 +80,41 @@ test("only addressed requests reach Freefall, model output stays plain text", as
   expect(ask).toHaveBeenCalledTimes(1);
 });
 
-test("a slow model cannot block leave or publish after shutdown", async () => {
+test("leave cancels the active desktop request and a late response stays ignored", async () => {
   const done = Promise.withResolvers();
-  const publish = mock(),
-    plan = mock(() => done.promise);
-  const s = {
-    admitted: true,
-    freefall: freefallAgent(plan, async () => publish),
-  };
+  const run = mock(() => done.promise);
+  const s = { admitted: true, freefall: freefallAgent(run) };
   const pending = receive(s, "@Folio write something");
-  await Promise.resolve();
   await receive(s, "@Folio duplicate");
-  expect(plan).toHaveBeenCalledTimes(1);
+  expect(run).toHaveBeenCalledTimes(1);
   expect(await runTool(s, "leave")).toBe(true);
-  expect(plan.mock.calls[0][1].aborted).toBe(true);
-  done.resolve("late text");
+  expect(run.mock.calls[0][1].aborted).toBe(true);
+  done.resolve({ status: "done", actions: 1 });
   await pending;
-  expect(publish).not.toHaveBeenCalled();
   expect(s.freefall.status.state).toBe("off");
 });
 
-test("missing configuration, a disabled switch or failed verification prevents inference", async () => {
-  expect(freefallPlanner({ FREEFALL_PROVIDER: "openai:test" })).toBeNull();
-  expect(
-    freefallPlanner({ FREEFALL_PROVIDER: "fake:demo", FREEFALL_API_KEY: "no" }),
-  ).toBeNull();
-  const plan = mock();
-  const disabled = freefallAgent(plan, mock(), () => false);
+test("Freefall reports missing keys, disabled tools and unverified tasks", async () => {
+  const run = mock();
+  const disabled = freefallAgent(run, () => false);
   await disabled.ask("test");
   expect(disabled.status.state).toBe("off");
-  const unavailable = freefallAgent(plan, async () => {
-    throw Error("private info");
-  });
-  await unavailable.ask("test");
-  expect(unavailable.status.state).toBe("error");
-  expect(JSON.stringify(unavailable.status)).not.toContain("private info");
-  expect(plan).not.toHaveBeenCalled();
+  expect(run).not.toHaveBeenCalled();
+  const unconfigured = freefallAgent(async () => ({ status: "unconfigured" }));
+  await unconfigured.ask("test");
+  expect(unconfigured.status.state).toBe("off");
+  for (const request of [
+    async () => {
+      throw Error("private info");
+    },
+    async () => ({ status: "done", actions: 0 }),
+    async () => ({ status: "blocked", actions: 1 }),
+  ]) {
+    const unavailable = freefallAgent(request);
+    await unavailable.ask("test");
+    expect(unavailable.status.state).toBe("error");
+    expect(JSON.stringify(unavailable.status)).not.toContain("private info");
+  }
 });
 
 test("presentation uses only the configured local tab and releases failed streams", async () => {

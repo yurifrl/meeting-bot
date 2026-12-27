@@ -5,9 +5,10 @@
 +target_sources(tailremote PRIVATE src/stream.c)
 --- a/linux/src/main.c
 +++ b/linux/src/main.c
-@@ -667,2 +667,5 @@
-+int folio_stream(void);
+@@ -667,2 +667,6 @@
++int folio_stream(int video);
 +
  int main(int argc, char **argv) {
-+    if (argc == 2 && strcmp(argv[1], "--folio-stream") == 0) return folio_stream();
++    if (argc == 2 && strcmp(argv[1], "--folio-stream") == 0) return folio_stream(1);
++    if (argc == 2 && strcmp(argv[1], "--folio-input") == 0) return folio_stream(0);
      if (argc < 2) {

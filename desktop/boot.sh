@@ -1,7 +1,12 @@
 set -eu
 umask 077
-: "${FOLIO_DESKTOP_KEY:?A per-pod access key is required}"
+if [ "${1:-}" = "--desktop-only" ]; then
+  unset FOLIO_DESKTOP_KEY FOLIO_FREEFALL_OFF FREEFALL_PROVIDER FREEFALL_API_KEY
+else
+  : "${FOLIO_DESKTOP_KEY:?A per-pod access key is required}"
+fi
 mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+chmod 00700 "$XDG_RUNTIME_DIR"
 cat > "$HOME/Meeting notes.txt" <<'EOF'
 Folio   /   Meeting notes
 

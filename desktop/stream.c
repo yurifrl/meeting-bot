@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 enum { FPS = 20, MAX_PACKET = 4 * 1024 * 1024 };
 
@@ -57,25 +58,34 @@ static void input(tr_input_t *in, const char *line) {
         tr_input_release_all(in);
 }
 
-int folio_stream(void) {
+// Freefall can send a shortcut without opening a third video stream.
+int folio_stream(int video) {
     tr_encoder_t *encoder = NULL;
     tr_input_t *in = tr_input_create_for_display("HEADLESS-1");
-    tr_capture_t *cap = tr_capture_create("HEADLESS-1", FPS, frame, &encoder);
-    if (!cap || !in) return 1;
-    tr_capture_disable_dmabuf(cap);
-    tr_capture_set_show_cursor(cap, true);
-    if (tr_capture_start(cap) != 0) {
-        fprintf(stderr, "%s\n", tr_capture_startup_error(cap));
-        return 1;
+    if (!in) return 1;
+    tr_capture_t *cap = NULL;
+    if (video) {
+        cap = tr_capture_create("HEADLESS-1", FPS, frame, &encoder);
+        if (!cap) return 1;
+        tr_capture_disable_dmabuf(cap);
+        tr_capture_set_show_cursor(cap, true);
+        if (tr_capture_start(cap) != 0) {
+            fprintf(stderr, "%s\n", tr_capture_startup_error(cap));
+            return 1;
+        }
     }
+    // A one-shot keyboard needs time to appear on the compositor's seat.
+    // A stream already waits for display initialization before input.
+    if (!video) usleep(180000);
     char line[512];
     while (fgets(line, sizeof line, stdin)) {
         line[strcspn(line, "\r\n")] = '\0';
         input(in, line);
     }
+    if (!video) usleep(180000);
     tr_input_release_all(in);
     tr_input_destroy(in);
-    tr_capture_destroy(cap);
+    if (cap) tr_capture_destroy(cap);
     if (encoder) tr_encoder_destroy(encoder);
     return 0;
 }

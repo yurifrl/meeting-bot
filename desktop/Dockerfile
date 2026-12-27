@@ -23,27 +23,31 @@ FROM scratch AS freefall-source
 ADD --checksum=sha256:69aee1d64dd06882d5d44098fb7bec14122875d0f43bcfa56da27fb7dc80bf2f \
  https://codeload.github.com/walidboulanouar/freefall/tar.gz/refs/tags/v0.3.2 /freefall.tar.gz
 
-# Freefall's instant command engine uses only Python's standard library.
-FROM base AS freefall-instant
-COPY --from=freefall-source /freefall.tar.gz /tmp/
+FROM base AS freefall-python
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+ ca-certificates python3-venv && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
-RUN tar xzf /tmp/freefall.tar.gz --strip-components=1 freefall-0.3.2/src/freefall freefall-0.3.2/LICENSE
+COPY --from=freefall-source /freefall.tar.gz /tmp/
+RUN tar xzf /tmp/freefall.tar.gz --strip-components=1 && \
+ python3 -m venv /usr/local/lib/freefall/python && \
+ /usr/local/lib/freefall/python/bin/python3 -I -m pip install --no-cache-dir --no-compile \
+ --only-binary=:all: --no-binary=freefall .
 
 FROM base AS desktop
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
- sway swaybg dbus-daemon mousepad thunar wl-clipboard fonts-dejavu-core adwaita-icon-theme tini python3 \
+ sway swaybg grim wtype ca-certificates dbus-daemon mousepad thunar netsurf-gtk wl-clipboard fonts-dejavu-core adwaita-icon-theme tini python3 \
  libx264-164 libxkbcommon0 libssl3t64 libpam0g libpipewire-0.3-0t64 libei1 && rm -rf /var/lib/apt/lists/*
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/
 COPY --from=native /src/build/tailremote /usr/local/bin/
 COPY --from=native /src/LICENSE /src/THIRD_PARTY_LICENSES.md /usr/share/doc/tailremote/
-COPY --from=freefall-instant /src/src/freefall /opt/folio/freefall
-COPY --from=freefall-instant /src/LICENSE /usr/share/doc/freefall/LICENSE
+COPY --from=freefall-python /usr/local/lib/freefall /usr/local/lib/freefall
+COPY --from=freefall-python /src/LICENSE /usr/share/doc/freefall/LICENSE
 RUN tailremote --version
 ENV HOME=/home/ubuntu XDG_RUNTIME_DIR=/tmp/folio-runtime XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway \
  WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman GDK_BACKEND=wayland
 WORKDIR /home/ubuntu
-COPY --chmod=755 start-gateway.sh test.sh /opt/folio/
-COPY boot.sh sway.conf gateway.js actions.py smoke.js /opt/folio/
+COPY --chmod=755 new-note.sh start-gateway.sh test.sh /opt/folio/
+COPY boot.sh sway.conf gateway.js actions.py agent.py test_agent.py smoke.js /opt/folio/
 USER 1000:1000
 ENTRYPOINT ["/usr/bin/tini","--"]
 CMD ["bash","/opt/folio/boot.sh"]
@@ -80,16 +84,6 @@ RUN tar xzf /tmp/freefall.tar.gz --strip-components=1 && \
  install -D -s clients/target/release/freefall-linux /out/usr/bin/freefall-linux && \
  install -m 755 clients/linux/packaging/AppRun /out/AppRun && \
  install -Dm644 LICENSE /out/LICENSE && mkdir -p /out/usr/share/freefall && touch /out/usr/share/freefall/needs-libpipewire
-
-FROM base AS freefall-python
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
- ca-certificates python3-venv && rm -rf /var/lib/apt/lists/*
-WORKDIR /src
-COPY --from=freefall-source /freefall.tar.gz /tmp/
-RUN tar xzf /tmp/freefall.tar.gz --strip-components=1 && \
- python3 -m venv /usr/local/lib/freefall/python && \
- /usr/local/lib/freefall/python/bin/python3 -I -m pip install --no-cache-dir --no-compile \
- --only-binary=:all: --no-binary=freefall .
 
 FROM agent-runtime AS freefall-arm64
 COPY --from=freefall-python /usr/local/lib/freefall /usr/local/lib/freefall

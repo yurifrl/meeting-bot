@@ -87,9 +87,10 @@ spec:
               value: "{{ $.Release.Namespace }}-desktops"
             - name: FREEFALL_PROVIDER
               value: {{ $.Values.freefallProvider | quote }}
-            - name: FREEFALL_API_KEY
-              valueFrom:
-                secretKeyRef: {name: {{ default $.Values.adminSecret $.Values.freefallSecret }}, key: {{ $.Values.freefallKey | quote }}, optional: true}
+            - name: FREEFALL_SECRET
+              value: {{ $.Values.freefallSecret | quote }}
+            - name: FREEFALL_KEY
+              value: {{ $.Values.freefallKey | quote }}
           {{- end }}
           {{- if $.Values.googleSecret }}
             - name: GOOGLE_ACCOUNT_1_EMAIL

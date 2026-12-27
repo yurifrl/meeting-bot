@@ -4,7 +4,7 @@ desktopImage: ""
 adminOrigin: ""
 adminSecret: ""
 freefallProvider: "openrouter:openai/gpt-4.1-mini"
-freefallSecret: ""
+freefallSecret: folio-freefall
 freefallKey: "OPENROUTER_API_KEY"
 databaseSecret: folio-db
 googleSecret: ""

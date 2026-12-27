@@ -15,11 +15,12 @@ Once the Listener is admitted, anyone in the meeting can send these messages in 
 | Message | Result |
 | --- | --- |
 | `@Folio share screen` | Present the meeting’s TailRemote desktop. This uses one of its two viewer slots. |
-| `@Folio write me a poem` | Freefall sends the request to the configured model and opens the answer in a new Mousepad document. Share the desktop to see it in Meet. |
+| `@Folio open a browser` | Freefall opens NetSurf inside this meeting’s desktop. Try `@Folio open https://example.com/ in the browser` to visit a public page. |
+| `@Folio write me a poem` | Freefall opens Mousepad and types into a new document. Share the desktop to see it in Meet. |
 | `@Folio stop sharing` | Stop the presentation and keep transcribing. |
 | `@Folio leave` | Leave the call and finish saving the transcript. Rejoin explicitly with **Reconnect** or submit a fresh Meet link. |
 
-You can also say “Folio, write me a poem.” Speech requests rely on Whisper recognizing the name and request together. See [Meet setup and privacy](meet/README.md) before inviting the bot.
+You can also say “Folio, write me a poem.” Voice control depends on Whisper transcribing the name and request together. The Listener forwards addressed requests. Freefall runs inside the meeting desktop and sends its screen and the request to the configured vision provider. Inform participants before enabling it. See [Meet setup and privacy](meet/README.md).
 
 **Freefall** starts on for each new meeting. OpenSky and DeskDive stay off. Enter a local command such as `type "Hello"`, `scroll down` or `press control+s` and choose **Run**. In Meet, say “scroll down” and select **Review in Freefall** beside the transcript line. The name “Freefall” is optional. Check the command before pressing **Run**. The switch below the desktop affects all viewers of that desktop and survives page reloads.
 

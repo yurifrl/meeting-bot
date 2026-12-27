@@ -8,16 +8,36 @@ const maxPasteBytes = 16384;
 const nameFor = (id) => prefix + id;
 
 export function desktopPod(id, image, key) {
+  const runtime = { name: "XDG_RUNTIME_DIR", value: "/tmp/folio/runtime" };
+  const common = {
+    image,
+    imagePullPolicy: "IfNotPresent",
+    volumeMounts: [{ name: "runtime", mountPath: "/tmp/folio" }],
+    securityContext: {
+      allowPrivilegeEscalation: false,
+      capabilities: { drop: ["ALL"] },
+    },
+    resources: {
+      requests: { cpu: "100m", memory: "192Mi" },
+      limits: { cpu: "1", memory: "768Mi" },
+    },
+    startupProbe: {
+      tcpSocket: { port },
+      periodSeconds: 2,
+      failureThreshold: 30,
+    },
+  };
   return {
     apiVersion: "v1",
     kind: "Pod",
-    metadata: { name: nameFor(id), labels: { app: role, meeting: id } },
+    metadata: {
+      name: nameFor(id),
+      labels: { app: role, meeting: id },
+      annotations: { "kubectl.kubernetes.io/default-container": "desktop" },
+    },
     spec: {
       automountServiceAccountToken: false,
       enableServiceLinks: false,
-      // Desktop egress is denied. Fail resolver requests locally without delays.
-      dnsPolicy: "None",
-      dnsConfig: { nameservers: ["127.0.0.1"] },
       restartPolicy: "Never",
       activeDeadlineSeconds: 43200,
       terminationGracePeriodSeconds: 5,
@@ -25,24 +45,58 @@ export function desktopPod(id, image, key) {
         runAsNonRoot: true,
         runAsUser: 1000,
         runAsGroup: 1000,
+        fsGroup: 1000,
         seccompProfile: { type: "RuntimeDefault" },
       },
+      volumes: [
+        { name: "runtime", emptyDir: { medium: "Memory", sizeLimit: "16Mi" } },
+      ],
       containers: [
         {
-          name: "desktop",
-          image,
-          imagePullPolicy: "IfNotPresent",
-          env: [{ name: "FOLIO_DESKTOP_KEY", value: key }],
+          ...common,
+          name: "gateway",
+          args: ["/opt/folio/start-gateway.sh", "--external"],
+          env: [
+            { name: "FOLIO_DESKTOP_KEY", value: key },
+            runtime,
+            {
+              name: "FREEFALL_PROVIDER",
+              value:
+                process.env.FREEFALL_PROVIDER ||
+                "openrouter:openai/gpt-4.1-mini",
+            },
+            {
+              name: "FREEFALL_API_KEY",
+              valueFrom: {
+                secretKeyRef: {
+                  name: process.env.FREEFALL_SECRET || "folio-freefall",
+                  key: process.env.FREEFALL_KEY || "OPENROUTER_API_KEY",
+                  optional: true,
+                },
+              },
+            },
+          ],
           ports: [{ name: "stream", containerPort: port }],
           readinessProbe: { tcpSocket: { port }, periodSeconds: 2 },
-          securityContext: {
-            allowPrivilegeEscalation: false,
-            capabilities: { drop: ["ALL"] },
+          // Each half checks its peer. With Never, both exit on either failure.
+          livenessProbe: {
+            exec: {
+              command: [
+                "sh",
+                "-c",
+                'exec swaymsg -s "$XDG_RUNTIME_DIR"/sway-ipc.*.sock -t get_version',
+              ],
+            },
+            periodSeconds: 5,
+            timeoutSeconds: 3,
           },
-          resources: {
-            requests: { cpu: "100m", memory: "192Mi" },
-            limits: { cpu: "1", memory: "768Mi" },
-          },
+        },
+        {
+          ...common,
+          name: "desktop",
+          args: ["bash", "/opt/folio/boot.sh", "--desktop-only"],
+          env: [runtime],
+          livenessProbe: { tcpSocket: { port }, periodSeconds: 5 },
         },
       ],
     },
@@ -235,9 +289,8 @@ export function desktopPool(pods, image, connection, now = Date.now) {
       if (entry) entry.seen = now();
     },
     freefallEnabled: (id) => !switchedOff.has(id),
-    // Reserve no video slot. A result may only go back to the pod and
-    // switch revision that authorized this particular request.
-    async freefall(id, signal) {
+    // No stream slot is needed. Pin the task to this pod and switch revision.
+    async freefall(id, task, signal) {
       const entry = desired.get(id);
       const ip = entry?.ip;
       async function request(body) {
@@ -253,23 +306,27 @@ export function desktopPool(pods, image, connection, now = Date.now) {
             },
             body: body && JSON.stringify(body),
             redirect: "error",
-            signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+            signal: AbortSignal.any([
+              signal,
+              AbortSignal.timeout(body ? 125000 : 10000),
+            ]),
           },
         );
         if (!response.ok) throw Error("Desktop unavailable");
         return response.json();
       }
-      const { enabled, revision } = await request();
+      const { enabled, revision, configured } = await request();
       if (
         enabled !== true ||
         !Number.isSafeInteger(revision) ||
         switchedOff.has(id)
       )
         return null;
-      return async (text) => {
-        if ((await request({ revision, text })) !== true)
-          throw Error("No desktop acknowledgement");
-      };
+      if (!configured) return { status: "unconfigured" };
+      const result = await request({ revision, task });
+      if (desired.get(id) !== entry || entry.ip !== ip || switchedOff.has(id))
+        return null;
+      return result;
     },
     upgrade(id, req, server, valid) {
       const entry = desired.get(id);

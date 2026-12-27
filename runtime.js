@@ -1,4 +1,5 @@
 import { monitor } from "./meet/session.js";
+import { startSpeaker } from "./meet/audio.js";
 import { installTools, receive, runTool } from "./meet/tools.js";
 import { transcription } from "./stream.js";
 import { speechFrame } from "./media.js";
@@ -23,9 +24,9 @@ const browserEnv = Object.fromEntries(
       !["STUDIO_DB", "FOLIO_ADMIN_PASSWORD"].includes(key),
   ),
 );
-async function run(args, timeout = 30000, input) {
+async function run(args, { timeout = 30000, input, env = process.env } = {}) {
   const p = Bun.spawn(args, {
-    env: args[0] === "agent-browser" ? browserEnv : process.env,
+    env,
     stdin: input === undefined ? "ignore" : new Blob([input]),
     stdout: "pipe",
     stderr: "pipe",
@@ -51,8 +52,12 @@ function issue(s, role) {
   setTimeout(() => tickets.delete(key), 60000).unref();
   return key;
 }
-function browserName(s, role) {
-  return "folio-" + role + "-" + s.id.slice(0, 12);
+function runBrowser(s, role, args, input) {
+  const name = "folio-" + role + "-" + s.id.slice(0, 12);
+  return run(["agent-browser", "--session", name, ...args], {
+    env: s.speaker?.env ?? browserEnv,
+    input,
+  });
 }
 function browser(s, role, ...args) {
   const chrome =
@@ -60,17 +65,13 @@ function browser(s, role, ...args) {
     (process.platform === "darwin"
       ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
       : "/usr/bin/chromium");
-  return run([
-    "agent-browser",
-    "--session",
-    browserName(s, role),
+  return runBrowser(s, role, [
     "--executable-path",
     chrome,
     "--args",
     [
-      ...(role === "meet"
-        ? ["--deny-permission-prompts", "--mute-audio", "--lang=en-US"]
-        : []),
+      ...(role === "meet" ? ["--deny-permission-prompts", "--lang=en-US"] : []),
+      ...(role === "meet" && !s.speaker ? ["--mute-audio"] : []),
       ...(process.platform === "linux"
         ? ["--no-sandbox", "--disable-dev-shm-usage"]
         : []),
@@ -94,12 +95,7 @@ function forward(s, role, chunk, speaker) {
     audio.stdin.write(Buffer.from(chunk, "base64"));
 }
 function closeBrowser(s, role) {
-  return run([
-    "agent-browser",
-    "--session",
-    browserName(s, role),
-    "close",
-  ]).catch(() => {});
+  return runBrowser(s, role, ["close"]).catch(() => {});
 }
 function send(s, role, msg) {
   s.peers.get(role)?.send(JSON.stringify(msg));
@@ -121,7 +117,7 @@ async function startDesktop(s) {
         "2",
         "folio-desktop:lab",
       ],
-      90000,
+      { timeout: 90000 },
     );
   } else if (JSON.parse(inspect)[0].status.state !== "running")
     await run(["container", "start", name]);
@@ -164,6 +160,61 @@ async function startDesktop(s) {
   });
   await join(s, "desktop");
 }
+
+async function monitorMeet(s, code, desktops) {
+  if (process.platform === "linux" && process.env.BROWSER_HEADED !== "1") {
+    s.state = "Starting Meet audio";
+    try {
+      s.speaker = await startSpeaker(() => {
+        if (s.stopped || s.finished) return;
+        s.errors.meet = "Meet audio stopped. Reconnect to restore it.";
+        s.stopped = true;
+      });
+    } catch {
+      s.errors.meet = "Could not start the Meet speaker.";
+      s.state = "Disconnected";
+      s.finished = true;
+      return;
+    }
+  }
+  try {
+    if (s.stopped) {
+      s.state = "Disconnected";
+      s.finished = true;
+      return;
+    }
+    const speech = transcription(
+      s.id,
+      () => {
+        s.errors.speech =
+          "Speech processing failed. Check Whisper and reconnect.";
+      },
+      (text) => {
+        if (desktops) void receive(s, text, true);
+      },
+    );
+    const command = (...args) =>
+      args.includes("--init-script")
+        ? browser(s, "meet", ...args)
+        : runBrowser(s, "meet", args);
+    async function evaluate(script) {
+      const out = await runBrowser(
+        s,
+        "meet",
+        ["--json", "eval", "--stdin"],
+        script,
+      );
+      return JSON.parse(out).data.result;
+    }
+    if (desktops) installTools(s, code, command, desktops);
+    await monitor(s, code, command, speech, evaluate);
+  } finally {
+    await s.speaker?.close().catch(() => {
+      s.errors.meet = "Could not clean up the Meet speaker.";
+    });
+  }
+}
+
 export async function connect(m, desktops) {
   if (!enabled || (meetOnly && !m.code)) throw Error("Call type unavailable");
   if (m.closed || m.source !== "local") throw Error("Meeting unavailable");
@@ -176,31 +227,7 @@ export async function connect(m, desktops) {
       state: null,
     };
     sessions.set(m.id, s);
-    const speech = transcription(
-      m.id,
-      () => {
-        s.errors.speech =
-          "Speech processing failed. Check Whisper and reconnect.";
-      },
-      (text) => {
-        if (desktops) void receive(s, text, true);
-      },
-    );
-    const agent = ["agent-browser", "--session", browserName(s, "meet")];
-    const command = (...args) =>
-      args.includes("--init-script")
-        ? browser(s, "meet", ...args)
-        : run([...agent, ...args]);
-    async function evaluate(script) {
-      const out = await run(
-        [...agent, "--json", "eval", "--stdin"],
-        30000,
-        script,
-      );
-      return JSON.parse(out).data.result;
-    }
-    if (desktops) installTools(s, m.code, command, desktops);
-    s.meet = monitor(s, m.code, command, speech, evaluate);
+    s.meet = monitorMeet(s, m.code, desktops);
     return;
   }
   if (!existsSync(".local/relay"))

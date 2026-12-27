@@ -1,12 +1,25 @@
 // The private pod endpoint accepts only Folio's per-pod bearer key.
 // The browser never receives the key or an address inside the cluster.
 import { timingSafeEqual } from "node:crypto";
-import { open, unlink } from "node:fs/promises";
 
 const key = process.env.FOLIO_DESKTOP_KEY;
 if (!key) throw Error("Missing desktop key");
 const expected = Buffer.from("Bearer " + key);
 delete process.env.FOLIO_DESKTOP_KEY;
+
+const python = "/usr/local/lib/freefall/python/bin/python3";
+const provider = process.env.FREEFALL_PROVIDER || "";
+const vendor = provider.split(":")[0];
+const keys = {
+  openai: "OPENAI_API_KEY",
+  openrouter: "OPENROUTER_API_KEY",
+  gemini: "GEMINI_API_KEY",
+  anthropic: "ANTHROPIC_API_KEY",
+};
+const modelKey = process.env.FREEFALL_API_KEY;
+delete process.env.FREEFALL_API_KEY;
+const configured =
+  !!modelKey && Object.hasOwn(keys, vendor) && provider.includes(":");
 
 function authorized(req) {
   const value = Buffer.from(req.headers.get("authorization") || "");
@@ -50,7 +63,7 @@ function stop(proc) {
 // A single desktop owns the switch, including across viewer reconnects.
 // Pass the private command through stdin, never a shell or process arguments.
 async function translate(phrase) {
-  const child = Bun.spawn(["python3", "-EsB", "/opt/folio/actions.py"], {
+  const child = Bun.spawn([python, "-IsB", "/opt/folio/actions.py"], {
     stdin: Buffer.from(phrase),
     stdout: "pipe",
     stderr: "ignore",
@@ -70,6 +83,7 @@ try {
 }
 let revision = 0;
 let busy = false;
+let taskController;
 // Only a fixed shortcut reaches TailRemote. Clipboard contents, including
 // line breaks, are never parsed as input commands or process arguments.
 async function paste(ws, payload) {
@@ -105,6 +119,7 @@ async function freefall(ws, request) {
     if (agent !== request) {
       agent = request;
       revision++;
+      taskController?.abort();
       ws.publish("freefall", "freefall " + agent);
     }
     return ws.sendText("freefall " + agent);
@@ -130,72 +145,61 @@ async function freefall(ws, request) {
   }
 }
 
-// Mousepad may delegate to an existing process or keep running itself.
-// Verify the newly opened document from Sway in either case.
-async function showDocument(path, name) {
-  const editor = Bun.spawn(["mousepad", path], {
-    stdout: "ignore",
-    stderr: "ignore",
-  });
-  editor.unref();
-  for (const delay of [80, 150, 300, 500, 800, 1200]) {
-    await Bun.sleep(delay);
-    if (editor.exitCode !== null && editor.exitCode !== 0) break;
-    const tree = Bun.spawn(["swaymsg", "-r", "-t", "get_tree"], {
-      stdout: "pipe",
-      stderr: "ignore",
-      timeout: 1000,
-    });
-    const windows = await new Response(tree.stdout).text();
-    if ((await tree.exited) !== 0) break;
-    if (windows.includes(name)) return;
-  }
-  throw Error("Mousepad did not open the document");
-}
-
-// The Listener can deliver plain text even when both stream slots are busy.
-// Never type meeting-generated content into the focused application.
+// Each admitted request drives the local Sway display, even without a viewer.
+// The key exists only in the gateway container and the one Freefall process.
 async function deliver(req) {
   if (req.method === "GET")
     return Response.json(
-      { enabled: agent === "on", revision },
-      {
-        headers: { "Cache-Control": "no-store" },
-      },
+      { enabled: agent === "on", revision, configured },
+      { headers: { "Cache-Control": "no-store" } },
     );
   if (req.method !== "POST") return new Response(null, { status: 405 });
   const data = await req.json().catch(() => null);
-  const text = data?.text;
+  const task = data?.task;
   if (
     !Number.isSafeInteger(data?.revision) ||
-    typeof text !== "string" ||
-    !text.trim() ||
-    text.includes("\0")
+    typeof task !== "string" ||
+    !task.trim() ||
+    task.length > 1000 ||
+    task.includes("\0")
   )
     return new Response(null, { status: 400 });
   if (agent !== "on" || busy || data.revision !== revision)
     return new Response(null, { status: 409 });
+  if (!configured) return new Response(null, { status: 503 });
   busy = true;
-  const name = "Folio-" + crypto.randomUUID() + ".txt";
-  const path = process.env.HOME + "/" + name;
-  let file;
-  let opened = false;
+  taskController = new AbortController();
+  const signal = AbortSignal.any([req.signal, taskController.signal]);
   try {
-    file = await open(path, "wx", 0o600);
-    try {
-      await file.writeFile(text);
-    } finally {
-      await file.close();
-    }
-    if (data.revision !== revision || req.signal.aborted)
-      return new Response(null, { status: 409 });
-    await showDocument(path, name);
-    opened = true;
-    return Response.json(true);
+    signal.throwIfAborted();
+    const child = Bun.spawn([python, "-EB", "/opt/folio/agent.py"], {
+      env: {
+        ...process.env,
+        FREEFALL_PROVIDER: provider,
+        [keys[vendor]]: modelKey,
+      },
+      stdin: new Blob([JSON.stringify(task)]),
+      stdout: "pipe",
+      stderr: "ignore",
+      timeout: 120000,
+      signal,
+    });
+    const result = await new Response(child.stdout).json();
+    if (
+      (await child.exited) !== 0 ||
+      signal.aborted ||
+      !["done", "error", "timeout", "stopped", "blocked"].includes(
+        result.status,
+      ) ||
+      !Number.isSafeInteger(result.actions) ||
+      result.actions < 0
+    )
+      throw Error("Desktop task failed");
+    return Response.json({ status: result.status, actions: result.actions });
   } catch {
     return new Response(null, { status: 503 });
   } finally {
-    if (file && !opened) await unlink(path).catch(() => {});
+    taskController = null;
     busy = false;
   }
 }
@@ -222,7 +226,10 @@ Bun.serve({
   fetch(req, server) {
     if (!authorized(req)) return new Response(null, { status: 403 });
     const path = new URL(req.url).pathname;
-    if (path === "/freefall") return deliver(req);
+    if (path === "/freefall") {
+      server.timeout(req, 125);
+      return deliver(req);
+    }
     if (path !== "/stream") return new Response(null, { status: 403 });
     if (server.pendingWebSockets >= 2)
       return new Response(null, { status: 429 });
@@ -250,6 +257,9 @@ Bun.serve({
     message(ws, line) {
       if (typeof line !== "string" || /[\r\n\0]/.test(line))
         return ws.close(1008);
+      // Direct input from an admin takes control away from the agent.
+      if (/^(button |key 1 |wheel |text |paste )/.test(line))
+        taskController?.abort();
       if (line.startsWith("paste ")) return paste(ws, line.slice(6));
       if (Buffer.byteLength(line) > 384) return ws.close(1008);
       if (line.startsWith("freefall ")) return freefall(ws, line.slice(9));

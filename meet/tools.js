@@ -1,6 +1,6 @@
 import { meetingCommand, presentationController } from "./presentation.js";
 import { openSource, presenter } from "./presenter.js";
-import { freefallAgent, freefallPlanner } from "./freefall.js";
+import { freefallAgent } from "./freefall.js";
 
 export function leaveMeeting(s, reason) {
   if (s.stopped || s.finished) return;
@@ -60,10 +60,9 @@ export function installTools(s, code, browser, desktops) {
     ),
   );
   s.freefall = freefallAgent(
-    freefallPlanner(),
-    async (signal) => {
+    async (request, signal) => {
       await ready();
-      return desktops.freefall(id, signal);
+      return desktops.freefall(id, request, signal);
     },
     () => desktops.freefallEnabled(id),
   );

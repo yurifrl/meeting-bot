@@ -90,6 +90,17 @@ function room() {
   };
 }
 
+test("a reconnect can switch devices only with mic and camera off", () => {
+  const { buttons, poll } = room();
+  const join = button("Mudar sem usar o microfone e a câmera");
+  const other = button("Mudar para cá");
+  buttons.splice(0, buttons.length, other, join);
+  expect(poll().state).toBe("Waiting for admission");
+  expect(poll().state).toBe("Waiting for admission");
+  expect(join.clicks).toBe(1);
+  expect(other.clicks).toBe(0);
+});
+
 test("Meet can show Leave while admission is blocked by the device prompt", () => {
   const { buttons, document, track, poll } = room();
   const controls = buttons.splice(0);
