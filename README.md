@@ -30,7 +30,9 @@ Ending the meeting deletes its pod. When Google Meet reports the bot is alone, F
 
 The [Folio Application](https://github.com/yurifrl/home-systems/blob/main/k8s/applications/folio.yaml) combines this repository's Helm chart with the personal cluster's gateway and External Secrets configuration. The server reads `ADMIN_PASSWORD`, `GOOGLE_ACCOUNT_1_EMAIL` and `GOOGLE_ACCOUNT_1_PASSWORD` from its Secret. The model uses the optional `OPENROUTER_API_KEY` field in the same Secret. The database uses `DB_PASSWORD` from the same vault item. No account values belong in Git or image builds.
 
-[Publish Folio](.github/workflows/deploy.yml) builds `meeting-bot` and `meeting-desktop` for amd64 and arm64 and pins the pair in [k8s/values.yaml](k8s/values.yaml). Argo CD tracks main. Run [Verify Folio on Kubernetes](.github/workflows/verify.yml) to exercise the published images in an isolated cluster with a disposable password and no Google account. The test checks authentication, desktop rendering, remote text entry, phone sizing and idle deletion.
+[Publish Folio](.github/workflows/deploy.yml) builds `meeting-bot` and `meeting-desktop` for amd64 and arm64 and pins the pair in [k8s/values.yaml](k8s/values.yaml). Argo CD tracks main. [Verify Folio on Kubernetes](.github/workflows/verify.yml) runs before publication in an isolated cluster. It checks authentication, desktop rendering, remote text entry, phone sizing and idle deletion.
+
+A [simulated call](tests/meet/call.html) also plays synthetic speech in the headless Listener with no captions or incoming tracks. The test checks that Whisper saves the words in PostgreSQL, unaddressed speech leaves the desktop alone, a new chat command opens the browser with admin closed, and `@Folio leave` removes the desktop. The simulated pages run on loopback with dummy credentials. A live call is still needed to verify Google admission, its current controls and incoming WebRTC delivery.
 
 ## Google Meet on local Kubernetes
 

@@ -5,7 +5,8 @@ set -euo pipefail
 kubectl create namespace folio
 password=$(openssl rand -hex 30)
 echo "::add-mask::$password"
-kubectl -n folio create secret generic folio-admin --from-literal=ADMIN_PASSWORD="$password"
+kubectl -n folio create secret generic folio-admin --from-literal=ADMIN_PASSWORD="$password" \
+  --from-literal=GOOGLE_ACCOUNT_1_EMAIL=listener@example.invalid --from-literal=GOOGLE_ACCOUNT_1_PASSWORD=fixture
 images=(-f k8s/values.yaml)
 if [[ "${TEST_CANDIDATE:-}" == true ]]; then
   images=(--set "image=ghcr.io/yurifrl/meeting-bot:sha-$GITHUB_SHA-amd64" \
@@ -13,6 +14,9 @@ if [[ "${TEST_CANDIDATE:-}" == true ]]; then
 fi
 helm install folio charts/meeting -n folio "${images[@]}" \
   --set adminOrigin=https://localhost:8443,adminSecret=folio-admin,googleSecret=folio-admin,postgres.enabled=true --wait --timeout 4m
+# Route only the disposable Listener's Chromium to the loopback fixture.
+kubectl -n folio set env deployment/folio-server CHROME_EXECUTABLE=/tmp/meet/chrome
+kubectl -n folio rollout status deployment/folio-server --timeout=90s
 kubectl -n folio port-forward svc/folio-server 14782:4781 >"$RUNNER_TEMP/ports.log" 2>&1 &
 # Terminate HTTPS locally in CI with the same Host and Upgrade headers as ingress.
 cd "$RUNNER_TEMP"
@@ -38,9 +42,12 @@ docker run -d --name folio-ingress --network host -v "$PWD/default.conf:/etc/ngi
 sleep 2
 url=https://localhost:8443
 [[ "$(curl --cacert cert.pem -sS -o /dev/null -w '%{http_code}' "$url/runtime")" == 401 ]]
-agent-browser --executable-path "$(command -v google-chrome)" --args "--ignore-certificate-errors-spki-list=$pin" open "$url"
-agent-browser fill 'input[type=password]' "$password"
-agent-browser click 'button'
+open_admin() {
+  agent-browser --executable-path "$(command -v google-chrome)" --args "--ignore-certificate-errors-spki-list=$pin" open "$url"
+  agent-browser fill 'input[type=password]' "$password"
+  agent-browser click 'button'
+}
+open_admin
 agent-browser wait '#createDialog[open]'
 agent-browser fill 'input[name=title]' 'CI desktop'
 agent-browser click '#startCall'
@@ -140,3 +147,53 @@ kubectl -n folio-desktops exec "$pod" -c desktop -- sh -ec '
 '
 echo "Freefall saw and operated the separate desktop with admin closed"
 kubectl -n folio-desktops wait --for=delete "$pod" --timeout=140s
+
+# Run the unmodified server, browser, speaker, Whisper, Postgres and desktop
+# together. Only the external pages are simulated. No admin viewer is open.
+listener=(kubectl -n folio exec -i deployment/folio-server -c server --)
+mkdir meet
+cp -R "$GITHUB_WORKSPACE"/tests/meet/. meet/
+openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=localhost \
+  -keyout meet/key.pem -out meet/cert.pem -days 1 2>/dev/null
+openssl x509 -in meet/cert.pem -pubkey -noout | openssl pkey -pubin -outform der | \
+  openssl dgst -sha256 -binary | openssl base64 -A > meet/pin
+tar -cf - meet | "${listener[@]}" tar -C /tmp -xf -
+"${listener[@]}" bun /tmp/meet/server.js </dev/null &
+"${listener[@]}" timeout 10s sh -ec 'until test -s /tmp/meet/phase; do sleep 0.1; done'
+curl --cacert cert.pem -fsS -c cookies -H "Origin: $url" --data-urlencode "password=$password" "$url/login"
+api() {
+  curl --cacert cert.pem -fsS -b cookies -H "Origin: $url" -H 'X-Studio: 1' "$@"
+}
+meeting=$(api --json '{"title":"CI speech","link":"https://meet.google.com/aaa-bbbb-ccc"}' "$url/meetings" | jq -er .)
+wait_for_call() {
+  for attempt in {1..60}; do
+    call=$(api "$url/$meeting")
+    if jq -e '.connection | .errors != {} or .freefall.state == "error" or .freefall.state == "local"' <<<"$call" >/dev/null; then break; fi
+    if jq -e "$1" <<<"$call" >/dev/null; then return; fi
+    if jq -e '.connection.active == false' <<<"$call" >/dev/null; then break; fi
+    sleep 1
+  done
+  jq '{connection,desktop,segments}' <<<"$call"
+  return 1
+}
+wait_for_call '.connection.admitted and .desktop == "ready" and (.segments | length > 0)'
+jq '.segments' <<<"$call"
+jq -e '(.segments | length == 1) and .connection.freefall == {"state":"ready"} and
+  (.segments[0] | .speaker == "Google Meet" and .lang == "en" and (.body | test("open.*browser"; "i")))' <<<"$call"
+echo "Whisper saved unaddressed speech without captions or desktop actions"
+"${listener[@]}" sh -c 'echo open > /tmp/meet/phase'
+wait_for_call '.connection.freefall | .state == "ready" and .message != null'
+pod="pod/folio-$meeting"
+kubectl -n folio-desktops exec "$pod" -c gateway -- sh -ec \
+  'swaymsg -s "$XDG_RUNTIME_DIR"/sway-ipc.*.sock -r -t get_tree' | \
+  jq -e '.. | objects | select(.app_id? == "netsurf-gtk" and .focused) | .app_id'
+echo "Freefall focused the browser on a new addressed chat command with admin closed"
+open_admin
+agent-browser set viewport 1440x1040
+agent-browser wait --fn 'document.querySelector("#desktop")?.contentDocument?.querySelector("canvas[data-live]") && /browser/i.test(document.querySelector("#feed").innerText)' --timeout 45000
+agent-browser screenshot "$RUNNER_TEMP/folio-speech-1440x1040.png"
+agent-browser close
+"${listener[@]}" sh -c 'echo leave > /tmp/meet/phase'
+wait_for_call '.connection | .active == false and .state == "Disconnected" and .leaveReason == "Left Meet on request"'
+kubectl -n folio-desktops wait --for=delete "$pod" --timeout=60s
+echo "The Listener ignored old chat, acted on a new leave command and removed the desktop"

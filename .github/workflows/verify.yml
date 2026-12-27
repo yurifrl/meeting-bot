@@ -26,7 +26,7 @@ jobs:
           fi
           kind create cluster --name folio-ci --wait 120s
           npm install --global agent-browser@0.45.1
-      - name: Deploy the published images and verify the admin desktop
+      - name: Verify the admin desktop, speech and chat in Kubernetes
         env:
           TEST_CANDIDATE: ${{ inputs.candidate }}
         run: bash tests/kubernetes.sh

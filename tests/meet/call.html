@@ -1,0 +1,42 @@
+<!doctype html>
+<title>Folio test call</title>
+<button aria-label="Leave call">Leave</button>
+<button aria-label="People">2</button>
+<div data-participant-id="test">Speaker</div>
+<button id="chat" aria-label="Chat with everyone" aria-expanded="false">
+  Chat
+</button>
+<section hidden>
+  <div data-message-id="history"><p data-message-text>@Folio leave</p></div>
+  <textarea data-panel-focus-target></textarea>
+</section>
+<!-- No captions or direct tracks. The private speaker must work.
+     The recording has no wake word. It must never launch an app.
+     espeak-ng -v en-us -s 128 -w full.wav 'Hey Folio, open a browser.'
+     ffmpeg -ss 1.1 -i full.wav -ar 16000 -ac 1 -map_metadata -1 -bitexact command.wav -->
+<audio src="/command.wav" preload="auto"></audio>
+<script>
+  const chat = document.querySelector("#chat");
+  const panel = document.querySelector("section");
+  chat.onclick = () => {
+    chat.ariaExpanded = "true";
+    panel.hidden = false;
+    setTimeout(() => document.querySelector("audio").play(), 1000);
+    const poll = setInterval(async () => {
+      const action = (
+        await (await fetch("/phase", { cache: "no-store" })).text()
+      ).trim();
+      if (
+        !["open", "leave"].includes(action) ||
+        panel.querySelector(`[data-message-id="${action}"]`)
+      )
+        return;
+      if (action === "leave") clearInterval(poll);
+      const row = panel.firstElementChild.cloneNode(true);
+      row.dataset.messageId = action;
+      row.firstElementChild.textContent =
+        action === "open" ? "@Folio open a browser" : "@Folio leave";
+      panel.append(row);
+    }, 500);
+  };
+</script>
