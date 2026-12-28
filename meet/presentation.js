@@ -69,6 +69,10 @@ export function presentationController(driver) {
     get status() {
       return status;
     },
+    settled: () => pending.then(() => status),
+    canShare(issued) {
+      return !closed && issued > generation.stoppedAt;
+    },
     run(name, issued = Infinity) {
       if (name === "share_screen") {
         // Speech can be waiting for Whisper when a viewer stops presenting.

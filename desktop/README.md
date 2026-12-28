@@ -19,7 +19,11 @@ The browser sends only what you paste. The gateway uses `wl-copy` in the pod, th
 
 ## Freefall on the meeting desktop
 
-Each private pod runs two containers from the same image. Only its gateway receives the model key. The gateway accepts authenticated events and starts the headless display on demand. The display container owns Sway and its applications. The containers share the Wayland and Sway sockets. The Listener keeps the Google account separate.
+The same image runs in two modes. The private meeting AI Deployment runs `gateway.js --meeting`, accepting only health checks and text events on the cluster network. The desktop namespace NetworkPolicy restricts ingress to the Folio server. This mode has no desktop, Google account or service account token.
+
+A private desktop pod starts on demand with two containers. Only its gateway receives the model key. The display container owns Sway and its applications. They share the Wayland and Sway sockets. The Listener authenticates each desktop request with a separate pod key.
+
+The server waits for a keyframe from `/display` and a positive `/handoff` response for the current input revision. Handoff probes capture and input locally and sends a synthetic 64×64 image to the model. Successful vision checks are cached until gateway replacement. A failed check waits two minutes before retrying. The admin can still use the screen manually. After transfer, `/events` handles decisions independently of `/tasks` so stop and leave remain responsive. Tasks carry a unique ID, original capture time, goal and presentation state. The gateway rejects stale revisions and repeated IDs.
 
 [Freefall](https://github.com/walidboulanouar/freefall/tree/v0.3.2) handles requests inside this pod. [Intake](intake.py) checks whether the utterance is addressed to Folio. A model selects a meeting tool or passes the original request to the [vision agent](agent.py). The agent uses screenshots and general keyboard and pointer actions. A claimed success needs an action, visual change and final screen check. The admin form uses the same vision agent.
 
@@ -88,4 +92,4 @@ docker stop folio-agents
 
 - On X11, OpenSky passed its screen check and typed into Mousepad using a local command. Its Linux package needs extra setup for voice. [Experimental Sway mode](https://github.com/saadkamal/opensky/blob/v0.9.18/docs/linux.md#niri-and-sway) limits commands to scrolling, screenshots, opening apps and labels. The screenshot command failed its focus check in the headless lab.
 - Freefall captured X11 in dry-run mode. Its [native Wayland client](https://github.com/walidboulanouar/freefall/blob/v0.3.2/clients/linux/src/lib.rs#L10-L14) requires a screen capture portal and PipeWire. The minimal Sway pod lacks that portal.
-- The separate [Freefall server](https://github.com/walidboulanouar/freefall/blob/v0.3.2/protocol/freefall-protocol.v1.json#L6-L25) accepted a 1280 × 720 Sway JPEG and synthetic audio from `meeting.monitor` resampled to 24 kHz mono PCM16. Scripted speech and planning produced five dry-run commands. This experiment stays in the lab. The meeting desktop runs its own Freefall brain and retains local shortcuts.
+- The separate [Freefall server](https://github.com/walidboulanouar/freefall/blob/v0.3.2/protocol/freefall-protocol.v1.json#L6-L25) accepted a 1280 × 720 Sway JPEG and synthetic audio from `meeting.monitor` resampled to 24 kHz mono PCM16. Scripted speech and planning produced five dry-run commands. This experiment stays in the lab. The meeting desktop runs its own Freefall brain.

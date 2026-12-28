@@ -50,8 +50,8 @@ test("Whisper retains its timestamps and skips actions for duplicate rows", asyn
     Response.json({
       language: "en",
       segments: [
-        { text: "Folio leave", start: 0.1 },
-        { text: "Next sentence", start: 0.5 },
+        { text: "Folio leave", start: 0.1, end: 0.5 },
+        { text: "Next sentence", start: 1.5, end: 2 },
       ],
     }),
   );
@@ -61,18 +61,130 @@ test("Whisper retains its timestamps and skips actions for duplicate rows", asyn
   const action = mock();
   const speech = transcription("meeting", mock(), action, query);
   try {
-    speech.push({ who: "Google Meet", at: 1000, pcm: Buffer.alloc(8192) });
+    speech.push({ who: "Google Meet", at: 1000, pcm: Buffer.alloc(64000) });
     await speech.end();
     expect(query.mock.calls[1].slice(2)).toEqual([
       "Google Meet",
       "Next sentence",
       "en",
-      1500,
+      2500,
       "meeting",
     ]);
-    expect(action.mock.calls).toEqual([["Next sentence", 1500]]);
+    expect(action.mock.calls).toEqual([["Next sentence", 2500]]);
   } finally {
     recognize.mockRestore();
+  }
+});
+
+test("a skipped continuation cannot turn the saved prefix into a command", async () => {
+  const decode = spyOn(globalThis, "fetch").mockResolvedValue(
+    Response.json({
+      language: "en",
+      segments: [
+        { text: "Folio, leave", start: 0, end: 0.4 },
+        { text: "the browser open", start: 0.45, end: 1 },
+        { text: "Folio, take notes", start: 2, end: 3 },
+      ],
+    }),
+  );
+  const query = mock(async () => ({ count: 1 }))
+    .mockResolvedValueOnce({ count: 1 })
+    .mockResolvedValueOnce({ count: 0 });
+  const send = mock();
+  const speech = transcription("meeting", mock(), send, query);
+  try {
+    speech.push({ who: "Google Meet", at: 0, pcm: Buffer.alloc(96000) });
+    await speech.end();
+    expect(send.mock.calls).toEqual([["Folio, take notes", 2000]]);
+  } finally {
+    decode.mockRestore();
+  }
+});
+
+test("retries in order without repeating writes or waiting for desktop work", async () => {
+  const sleep = spyOn(Bun, "sleep").mockResolvedValue();
+  const requests = [];
+  const decode = spyOn(globalThis, "fetch").mockImplementation(
+    async (_, opts) => {
+      const batch = opts.body[44];
+      requests.push(batch);
+      if (requests.length === 1) throw Error("Disconnected");
+      if (requests.length === 2) return new Response(null, { status: 503 });
+      return Response.json({
+        language: "en",
+        segments: [{ text: "Batch " + batch, start: 0.1, end: 0.9 }],
+      });
+    },
+  );
+  const action = Promise.withResolvers();
+  const send = mock(() => action.promise);
+  const query = mock(async () => ({ count: 1 }));
+  const error = mock();
+  const speech = transcription("meeting", error, send, query);
+  try {
+    for (const batch of [1, 2]) {
+      speech.push({
+        who: "A",
+        at: batch * 1000,
+        pcm: Buffer.alloc(32000, batch),
+      });
+      speech.flush("A");
+    }
+    await speech.end();
+    expect(requests).toEqual([1, 1, 1, 2]);
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls).toEqual([
+      ["Batch 1", 1100],
+      ["Batch 2", 2100],
+    ]);
+    expect(error).not.toHaveBeenCalled();
+  } finally {
+    action.resolve();
+    decode.mockRestore();
+    sleep.mockRestore();
+  }
+});
+
+test("a speech outage marks gaps, suppresses incomplete speech and resumes after a pause", async () => {
+  const sleep = spyOn(Bun, "sleep").mockResolvedValue();
+  const requests = [];
+  const decode = spyOn(globalThis, "fetch").mockImplementation(
+    async (_, opts) => {
+      const batch = opts.body[44];
+      requests.push(batch);
+      if (batch === 2) return new Response(null, { status: 429 });
+      if (batch === 4) return new Response(null, { status: 422 });
+      return Response.json({
+        language: "en",
+        segments:
+          batch === 1
+            ? [{ text: "Folio, leave", start: 4, end: 5 }]
+            : [
+                { text: "open", start: 0, end: 0.5 },
+                { text: "Folio, take notes", start: 2, end: 3 },
+              ],
+      });
+    },
+  );
+  const query = mock(async () => ({ count: 1 }));
+  const send = mock();
+  const error = mock();
+  const speech = transcription("meeting", error, send, query);
+  try {
+    for (const batch of [1, 2, 3, 4])
+      speech.push({
+        who: "A",
+        at: (batch - 1) * 5000,
+        pcm: Buffer.alloc(160000, batch),
+      });
+    await speech.end();
+    expect(requests).toEqual([1, 2, 2, 2, 3, 4]);
+    expect(query).toHaveBeenCalledTimes(3);
+    expect(error).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls).toEqual([["Folio, take notes", 12000]]);
+  } finally {
+    decode.mockRestore();
+    sleep.mockRestore();
   }
 });
 

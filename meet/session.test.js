@@ -1,7 +1,9 @@
 import { test, expect, mock, spyOn } from "bun:test";
 import { runInNewContext } from "node:vm";
 import { meetCode, monitor } from "./session.js";
+import { notices } from "./freefall.js";
 import { bufferSpeech } from "../media.js";
+import { transcription } from "../stream.js";
 
 test("only a canonical Meet code reaches the browser", () => {
   expect(meetCode(" https://meet.google.com/abc-defg-hij?authuser=1#x ")).toBe(
@@ -71,18 +73,49 @@ async function runMeeting(
   const browser = mock(async () => {});
   const login = ["email", true, "password", true, "signed-in"];
   const messages = [];
+  const sent = [];
   const panel = { children: [] };
   const chat = {
     ariaLabel: "Chat com todos",
+    dataset: {},
     getClientRects: () => [{}],
     closest: () => null,
     getAttribute: () => "true",
   };
+  const send = {
+    ...chat,
+    ariaLabel: "Send a message",
+    disabled: true,
+    getAttribute: () => null,
+    click() {
+      if (this.disabled) return;
+      const text = field.value;
+      sent.push(text);
+      messages.push({
+        dataset: { messageId: "sent-" + sent.length },
+        querySelector: () => ({ innerText: text }),
+      });
+      field.value = "";
+      this.disabled = true;
+    },
+  };
+  const section = { querySelectorAll: () => [send] };
+  const field = {
+    value: "",
+    getClientRects: () => [{}],
+    closest: (selector) => (selector.includes("section") ? section : null),
+    dispatchEvent(event) {
+      if (event.type === "input" && event.bubbles) send.disabled = !this.value;
+    },
+  };
   const document = {
-    querySelectorAll: (selector) =>
-      selector === "[data-message-id]" ? messages : [chat],
+    querySelectorAll(selector) {
+      if (selector === "[data-message-id]") return messages;
+      if (selector.startsWith("textarea")) return [field];
+      return [chat, send];
+    },
     querySelector: (selector) =>
-      selector.includes('[role="region"]') ? panel : null,
+      selector.includes('[role="region"]') ? panel : field,
   };
   const polls = [];
   const states = [];
@@ -96,6 +129,7 @@ async function runMeeting(
       const step = steps[polls.length - 1];
       if (!step) throw Error("Unexpected extra poll");
       now = step.at;
+      step.onPoll?.(s, field, send);
       if (step.text) {
         messages.push({
           dataset: { messageId: String(polls.length) },
@@ -132,7 +166,13 @@ async function runMeeting(
       async (script) =>
         login.length
           ? login.shift()
-          : runInNewContext(script, { location, window, document, Date }),
+          : runInNewContext(script, {
+              location,
+              window,
+              document,
+              Date,
+              Event,
+            }),
       env,
     );
   } finally {
@@ -145,7 +185,7 @@ async function runMeeting(
     ["close"],
   ]);
   expect(speech.end).toHaveBeenCalledTimes(1);
-  return { s, polls, states };
+  return { s, polls, states, sent, field };
 }
 
 async function mutedDeparture(steps, reason, env = account) {
@@ -176,6 +216,164 @@ test("a chat request cannot end a call without a desktop decision", async () => 
   );
   expect(s.forward.mock.calls).toEqual([["chat", "@Folio leave", 2250]]);
   expect(s.leaveReason).toBeUndefined();
+});
+
+test("only approved notices reach a live meeting and their echoes never become requests", async () => {
+  const { s, sent } = await runMeeting(
+    [
+      { at: 0, onPoll: (s) => s.notify(notices.unavailable) },
+      {
+        at: 750,
+        onPoll(s) {
+          s.notify("@Folio leave");
+          s.notify("Folio · private request");
+          s.notify(notices.starting);
+          s.notify(notices.ready);
+        },
+      },
+      { at: 2250 },
+      { at: 3000, text: "@Folio open the editor" },
+      {
+        at: 3750,
+        text: "Folio · from a participant",
+        onPoll: (s) => s.notify(notices.done),
+      },
+      { at: 4500, done: true },
+    ],
+    { push: mock(), end: mock() },
+  );
+  s.notify(notices.sharing);
+  expect(sent).toEqual([notices.starting, notices.ready]);
+  expect(s.forward.mock.calls).toEqual([
+    ["chat", "@Folio open the editor", 3000],
+    ["chat", "Folio · from a participant", 3750],
+  ]);
+});
+
+test("a delayed Portuguese Send control resumes on a live poll without blocking audio", async () => {
+  const speech = { push: mock(), end: mock() };
+  const { sent } = await runMeeting(
+    [
+      { at: 0 },
+      {
+        at: 750,
+        onPoll(s, field, send) {
+          send.ariaLabel = "Enviar uma mensagem";
+          field.dispatchEvent = () => {};
+          s.notify(notices.starting);
+        },
+      },
+      { at: 1500, chunks: [Buffer.alloc(8192, 1).toString("base64")] },
+      { at: 2250, onPoll: (_, __, send) => (send.disabled = false) },
+      { at: 3000, done: true },
+    ],
+    speech,
+  );
+  expect(speech.push).toHaveBeenCalledTimes(1);
+  expect(sent).toEqual([notices.starting]);
+});
+
+test("a chat acknowledgement cannot overwrite a draft or run on departure", async () => {
+  const { sent, field } = await runMeeting(
+    [
+      { at: 0 },
+      {
+        at: 750,
+        onPoll(s, field) {
+          field.value = "unfinished message";
+          s.notify(notices.ready);
+        },
+      },
+      { at: 1500 },
+      { at: 2250, onPoll: (s) => (s.stopped = true) },
+    ],
+    { push: mock(), end: mock() },
+  );
+  expect(field.value).toBe("unfinished message");
+  expect(sent).toEqual([]);
+});
+
+test("editing an unsent notice prevents a later poll from submitting it", async () => {
+  const { sent, field } = await runMeeting(
+    [
+      { at: 0 },
+      {
+        at: 750,
+        onPoll(s, field) {
+          field.dispatchEvent = () => {};
+          s.notify(notices.starting);
+        },
+      },
+      { at: 1500 },
+      {
+        at: 2250,
+        onPoll(_, field, send) {
+          field.value += " private edit";
+          send.disabled = false;
+        },
+      },
+      { at: 3000, done: true },
+    ],
+    { push: mock(), end: mock() },
+  );
+  expect(field.value).toBe(notices.starting + " private edit");
+  expect(sent).toEqual([]);
+});
+
+test("speech gaps do not disconnect Meet and delayed Whisper cannot stall fallback captions or chat", async () => {
+  const first = Promise.withResolvers();
+  const decode = spyOn(globalThis, "fetch")
+    .mockImplementationOnce(() => first.promise)
+    .mockImplementation(async () =>
+      Response.json({
+        language: "en",
+        segments: [{ text: "Recovered", start: 0, end: 0.2 }],
+      }),
+    );
+  let session;
+  const query = mock(async () => ({ count: 1 }));
+  const speech = transcription(
+    "meeting",
+    () => {
+      session.errors.speech = "Transcript gap";
+    },
+    mock(),
+    query,
+  );
+  speech.end = mock(speech.end);
+  const chunks = [Buffer.alloc(8192, 1).toString("base64")];
+  try {
+    const { s, polls } = await runMeeting(
+      [
+        { at: 0, onPoll: (s) => (session = s) },
+        { at: 750, chunks },
+        { at: 1500 },
+        { at: 7100, captions: [["Jo", "Fallback"]] },
+        { at: 9100, text: "@Folio open the editor" },
+        {
+          at: 9850,
+          onPoll: () => first.resolve(new Response(null, { status: 422 })),
+        },
+        { at: 11000, chunks },
+        { at: 11750 },
+        { at: 12500, done: true },
+      ],
+      speech,
+      account,
+      undefined,
+      { speech: "Transcript gap" },
+    );
+    expect(polls).toHaveLength(9);
+    expect(s.forward.mock.calls).toEqual([
+      ["chat", "@Folio open the editor", 9100],
+    ]);
+    expect(query.mock.calls.map((call) => call[3])).toEqual([
+      "Fallback",
+      "Recovered",
+    ]);
+  } finally {
+    decode.mockRestore();
+  }
 });
 
 test("silent Meet saves only settled captions and flushes the last row on leave", async () => {

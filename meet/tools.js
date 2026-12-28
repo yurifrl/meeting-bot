@@ -37,11 +37,15 @@ export async function runTool(s, name, cancel, issued) {
   }
 }
 
-export function installTools(s, code, browser, desktops) {
+export function installTools(s, code, browser, desktops, meeting) {
   const { id } = s;
   let starting = false;
-  async function ready(signal) {
+  const seconds = Number(process.env.FOLIO_DESKTOP_STARTUP_SECONDS);
+  const startupMs =
+    1000 * (Number.isFinite(seconds) && seconds > 0 ? seconds : 600);
+  async function ready(signal, handoff = false) {
     if (!admitted(s) || signal?.aborted) throw Error("Meeting ended");
+    if (handoff && s.otherParticipants === false) throw Error("Meeting empty");
     // The pool registers the pod immediately. Don't block cancellation on Kubernetes.
     if (!starting && desktops.state(id) === "stopped") {
       starting = true;
@@ -50,13 +54,27 @@ export function installTools(s, code, browser, desktops) {
       };
       Promise.resolve(desktops.start(id, true)).then(settled, settled);
     }
-    const deadline = Date.now() + 90_000;
+    const turn = desktops.turn(id);
+    const deadline = Date.now() + (handoff ? startupMs : 90_000);
     while (admitted(s) && !signal?.aborted && Date.now() < deadline) {
       const state = desktops.state(id);
-      if (state === "ready") return true;
-      if (!starting && state === "stopped") break;
+      if (handoff && (turn?.aborted || !desktops.freefallEnabled(id))) break;
+      if (state === "ready") {
+        if (!handoff) return true;
+        const agent = desktops.agent(id);
+        if (agent) return agent;
+        if (desktops.agentError(id)) break;
+      }
+      if (state === "error" || (!starting && state === "stopped")) break;
       await Bun.sleep(350);
     }
+    if (
+      handoff &&
+      !turn?.aborted &&
+      Date.now() >= deadline &&
+      desktops.state(id) !== "ready"
+    )
+      void desktops.stop(id);
     throw Error("Desktop unavailable");
   }
   s.startDesktop = () => ready().catch(() => false);
@@ -72,12 +90,20 @@ export function installTools(s, code, browser, desktops) {
       (frame, end) => desktops.subscribe(id, frame, end),
     ),
   );
-  s.freefall = desktopBridge(
-    () => desktops.freefallEnabled(id),
-    (source, text, signal) => desktops.forward(id, source, text, signal),
-    (tool, cancel, issued) => runTool(s, tool, cancel, issued),
-  );
-  s.forward = (source, text, capturedAt = Date.now()) => {
-    if (admitted(s)) return s.freefall.forward(source, text, capturedAt);
+  s.freefall = desktopBridge({
+    enabled: () => desktops.freefallEnabled(id),
+    meeting,
+    desktop: () => desktops.agent(id),
+    turn: () => desktops.turn(id),
+    start: (signal) => ready(signal, true),
+    callTool: (tool, cancel, issued) => runTool(s, tool, cancel, issued),
+    sharing: () => s.presentation.status.state === "sharing",
+    canShare: (issued) => s.presentation.canShare(issued),
+    presentation: () => s.presentation.settled(),
+    notify: (message) => s.notify?.(message),
+  });
+  s.forward = (source, text, capturedAt = Date.now(), requestId) => {
+    if (admitted(s))
+      return s.freefall.forward(source, text, capturedAt, requestId);
   };
 }

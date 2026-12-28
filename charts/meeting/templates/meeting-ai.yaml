@@ -1,0 +1,65 @@
+{{- if .Values.adminOrigin }}
+{{- $ns := printf "%s-desktops" .Release.Namespace }}
+{{- $name := printf "%s-meeting-ai" .Release.Name }}
+# Private to the Folio server via the namespace NetworkPolicy in desktops.yaml.
+# This process has no meeting state, display, Google login or Kubernetes token.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: {{ $name }}}
+  template:
+    metadata:
+      labels: {app: {{ $name }}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: meeting-ai
+          image: {{ required "desktopImage is required" .Values.desktopImage | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          args: ["bun", "/opt/folio/gateway.js", "--meeting"]
+          env:
+            - name: FREEFALL_PROVIDER
+              value: {{ .Values.freefallProvider | quote }}
+            - name: FREEFALL_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.freefallSecret | quote }}
+                  key: {{ .Values.freefallKey | quote }}
+                  optional: true
+          ports: [{name: events, containerPort: 8080}]
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {cpu: "1", memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          readinessProbe:
+            httpGet: {path: /healthz, port: events}
+            periodSeconds: 3
+          livenessProbe:
+            httpGet: {path: /healthz, port: events}
+            periodSeconds: 10
+            timeoutSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  namespace: {{ $ns }}
+  name: {{ $name }}
+spec:
+  type: ClusterIP
+  selector: {app: {{ $name }}}
+  ports: [{name: http, port: 8080, targetPort: events}]
+{{- end }}

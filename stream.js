@@ -1,12 +1,23 @@
 import { bufferSpeech, decode } from "./media.js";
 import { append, db } from "./db.js";
-export async function recognize(bytes) {
-  const res = await fetch(
-    (process.env.SPEECH || "http://127.0.0.1:4783") + "/",
-    { method: "POST", body: bytes, signal: AbortSignal.timeout(90000) },
-  );
-  if (!res.ok) throw Error("Speech engine could not decode this file");
-  return res.json();
+export async function recognize(bytes, attempts = 1) {
+  const url = (process.env.SPEECH || "http://127.0.0.1:4783") + "/";
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (attempt) await Bun.sleep(250 * attempt);
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        body: bytes,
+        signal: AbortSignal.timeout(Math.floor(90000 / attempts)),
+      });
+      if (res.ok) return await res.json();
+      await res.body?.cancel();
+      if (res.status < 500 && ![408, 429].includes(res.status)) break;
+    } catch {
+      // Retry a failed connection, timeout or interrupted response.
+    }
+  }
+  throw Error("Speech engine could not decode this file");
 }
 export function transcription(
   id,
@@ -17,7 +28,10 @@ export function transcription(
   let chain = Promise.resolve();
   let pending = 0;
   function enqueue(write) {
-    if (pending >= 12) return onError(Error("Speech queue full"));
+    if (pending >= 12) {
+      onError(Error("Speech queue full"));
+      return;
+    }
     pending++;
     chain = chain
       .then(write)
@@ -30,18 +44,23 @@ export function transcription(
   const utterances = new Map();
   const pauseMs = 850;
   function emit(turn) {
-    if (turn.text && !turn.failed) onSpeech?.(turn.text, turn.start);
+    if (turn.text && !turn.failed && !turn.dropped)
+      onSpeech?.(turn.text, turn.start);
     turn.text = "";
     turn.until = null;
+    turn.failed = false;
   }
   const buffer = bufferSpeech((who, at, bytes) => {
     if (onSpeech && !utterances.has(who)) utterances.set(who, { text: "" });
     const turn = utterances.get(who);
+    const end = at + (bytes.length - 44) / 32;
     const queued = enqueue(async () => {
       try {
-        const { segments, language } = await recognize(bytes);
+        // Retry only decoding, in this batch's place in the write queue.
+        const { segments, language } = await recognize(bytes, 3);
         for (const [i, seg] of segments.entries()) {
           const start = at + Math.round(seg.start * 1000);
+          if (turn?.until != null && start - turn.until >= pauseMs) emit(turn);
           const count = await append(
             query,
             id,
@@ -51,26 +70,29 @@ export function transcription(
             language,
             start,
           );
-          if (!turn || !count || turn.failed) continue;
-          if (turn.until != null && start - turn.until >= pauseMs) emit(turn);
+          if (!turn) continue;
+          turn.until = at + Math.round((seg.end ?? seg.start) * 1000);
+          // A duplicate or skipped row can change the meaning of either half.
+          if (!count) turn.failed = true;
+          if (turn.failed) continue;
           if (!turn.text) turn.start = start;
           turn.text += (turn.text ? " " : "") + seg.text;
-          turn.until = at + Math.round((seg.end ?? seg.start) * 1000);
           // Discard an overlong continuous transmission instead of forwarding
           // a truncated request. Continue saving every row to the transcript.
           if (turn.text.length > 4096) turn.failed = true;
         }
-        if (
-          turn?.until != null &&
-          at + (bytes.length - 44) / 32 - turn.until >= pauseMs
-        )
-          emit(turn);
+        if (turn?.until != null && end - turn.until >= pauseMs) emit(turn);
       } catch (error) {
-        if (turn) turn.failed = true;
+        if (turn) {
+          turn.failed = true;
+          turn.until = end;
+        }
         throw error;
       }
     });
-    if (turn && !queued) turn.failed = true;
+    // Backpressure is detected before earlier batches finish. Keep this
+    // source muted for dispatch until capture explicitly flushes the gap.
+    if (turn && !queued) turn.dropped = true;
   });
   function flush(who) {
     buffer.flush(who);

@@ -186,7 +186,7 @@ async function monitorMeet(s, code, desktops) {
       s.id,
       () => {
         s.errors.speech =
-          "Speech processing failed. Check Whisper and reconnect.";
+          "Some speech could not be transcribed. The transcript may have gaps.";
       },
       (text, at) => {
         s.forward?.("speech", text, s.start + at);

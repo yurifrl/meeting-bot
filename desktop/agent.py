@@ -4,6 +4,7 @@ import asyncio
 import io
 import json
 import os
+import signal
 import sys
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from freefall.act.executor import ExecResult
 from freefall.brain import Brain, BrainConfig
 from freefall.capture import FrameRing, encode_jpeg
 from freefall.clock import SessionClock
-from freefall.decide.base import MalformedDecision, step_done
+from freefall.decide.base import MalformedDecision, Question, step_done
 from freefall.decide.structured import StructuredDecider
 from freefall.providers import get_provider
 from freefall.safety.gate import SafetyGate
@@ -210,7 +211,7 @@ def capabilities():
     )
 
 
-async def perform(request, provider, desktop):
+async def perform(request, provider, desktop, sharing=None):
     if not isinstance(request, str) or not request.strip() or "\0" in request or len(request) > 1000:
         return "blocked"
     if provider is None:
@@ -230,6 +231,15 @@ async def perform(request, provider, desktop):
     )
     try:
         brain.hints.append(capabilities())
+        presentation = ""
+        if sharing is not None:
+            state = "active" if sharing else "off"
+            presentation = (
+                f"At handoff, Meet presentation was {state}. Folio manages the meeting "
+                "and all sharing controls separately. Leave those controls untouched. "
+                "Perform and verify only the computer work in the original request."
+            )
+            brain.hints.append(presentation)
         async with asyncio.TaskGroup() as group:
             capture = group.create_task(desktop.watch())
             result = await brain.run(request)
@@ -238,26 +248,74 @@ async def perform(request, provider, desktop):
             return "blocked"
         if result.status == "done" and desktop.actions and desktop.changed:
             await desktop.observe()
-            answers = await checks.decide(
-                [step_done()], text="Task: " + request, images=[desktop.ring.newest()]
-            )
+            goal = "Task: " + request
+            if presentation:
+                goal = presentation + "\n" + goal
+            answers = await checks.decide([step_done()], text=goal, images=[desktop.ring.newest()])
             return "done" if answers[0].probability >= 0.8 else "error"
         return result.status if result.status in ("timeout", "stopped") else "error"
     finally:
         brain.tasks.close()
 
 
+async def vision_ready(provider):
+    # Send only the synthetic frame. This process has no Wayland environment.
+    image = Image.new("RGB", (64, 64), "blue")
+    frame = Frame(encode_jpeg(image), 64, 64, 0)
+    question = Question(name="vision_ready", kind="choice",
+                        options=["red", "green", "blue", "yellow"],
+                        instructions="Which color fills the image?")
+    async with asyncio.timeout(5):
+        (answer,) = await VisualChecks(provider).decide([question], images=[frame])
+    scores = answer.probabilities
+    return answer.choice == "blue" and (
+        not scores or all(score < scores["blue"] for color, score in scores.items() if color != "blue")
+    )
+
+
+async def respond(data, provider, desktop):
+    # The gateway constructs these envelopes. Admin text stays a plain string.
+    sharing = None
+    if isinstance(data, dict):
+        if data.keys() == {"check"} and data["check"] == "vision":
+            if provider is None:
+                return {"status": "unconfigured"}
+            return {"ready": True} if await vision_ready(provider) else {"status": "error"}
+        if data.keys() == {"check"} and data["check"] is True:
+            if provider is None:
+                return {"status": "unconfigured"}
+            if not callable(getattr(provider, "stream", None)):
+                return {"status": "error"}
+            await desktop.observe()
+            # An empty pipe establishes a fresh Wayland input session without
+            # moving the pointer or sending a keystroke. No model call is made.
+            await run("tailremote", "--folio-input")
+            return {"ready": True}
+        if data.keys() != {"task", "sharing"} or type(data["sharing"]) is not bool:
+            return {"status": "blocked", "actions": 0}
+        data, sharing = data["task"], data["sharing"]
+    status = await perform(data, provider, desktop, sharing)
+    return {"status": status, "actions": desktop.actions}
+
+
 async def main():
     desktop = Desktop()
+    # Let run() terminate any outstanding input subprocess before we exit.
+    loop = asyncio.get_running_loop()
+    loop.add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
     try:
         async with asyncio.timeout(100):
             name = os.environ.get("FREEFALL_PROVIDER")
-            status = await perform(json.load(sys.stdin), get_provider(name) if name else None, desktop)
+            result = await respond(json.load(sys.stdin), get_provider(name) if name else None, desktop)
+    except asyncio.CancelledError:
+        result = {"status": "stopped", "actions": desktop.actions}
     except TimeoutError:
-        status = "timeout"
+        result = {"status": "timeout", "actions": desktop.actions}
     except Exception:
-        status = "error"
-    print(json.dumps({"status": status, "actions": desktop.actions}))
+        result = {"status": "error", "actions": desktop.actions}
+    finally:
+        loop.remove_signal_handler(signal.SIGTERM)
+    print(json.dumps(result))
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@
 
 Open [Folio administration](https://folio.syscd.space/) on the personal tailnet and sign in with the Folio admin password. Create a meeting with just a title to open a Linux desktop. Add a Google Meet link to also request transcription. The bot signs in automatically using its configured account. The Listener runs headlessly and can present this meeting’s desktop on request.
 
-The Listener forwards fresh chat and saved speech to a private desktop pod for that meeting. Freefall runs inside the pod. The graphical session starts on demand. Desktops have no public Service, Tailscale sidecar, Kubernetes token or Google login.
+The Listener keeps transcribing while the **meeting AI** handles requests. When a request needs a screen, Folio starts that meeting’s private desktop and hands control to **Freefall** once the screen, input and vision model are ready. The meeting AI resumes if the desktop disappears. Desktops have no public Service, Tailscale sidecar, Kubernetes token or Google login.
 
 The [TailRemote desktop](desktop/README.md) opens in the admin page. Its headless Sway display streams H.264 through Folio’s authenticated WebSocket. Use a browser with H.264 WebCodecs support. Click the desktop to type, or tap **Keyboard** on a touchscreen. Use **Paste** or Ctrl/⌘+V for plain text. People watching the share can see any text you paste.
 
@@ -18,11 +18,11 @@ Ending the meeting deletes its pod. When Google Meet reports the bot is alone, F
 
 ### Deployment and verification
 
-The [Folio Application](https://github.com/yurifrl/home-systems/blob/main/k8s/applications/folio.yaml) combines this repository's Helm chart with the personal cluster's gateway and External Secrets configuration. The server reads `ADMIN_PASSWORD`, `GOOGLE_ACCOUNT_1_EMAIL` and `GOOGLE_ACCOUNT_1_PASSWORD` from its Secret. The gateway reads `OPENROUTER_API_KEY` from the separate `folio-desktops/folio-freefall` Secret. The database uses `DB_PASSWORD` from the same vault item. No account values belong in Git or image builds.
+The [Folio Application](https://github.com/yurifrl/home-systems/blob/main/k8s/applications/folio.yaml) combines this repository's Helm chart with the personal cluster's gateway and External Secrets configuration. The server reads `ADMIN_PASSWORD`, `GOOGLE_ACCOUNT_1_EMAIL` and `GOOGLE_ACCOUNT_1_PASSWORD` from its Secret. The meeting AI and desktop gateway read `OPENROUTER_API_KEY` from the separate `folio-desktops/folio-freefall` Secret. The database uses `DB_PASSWORD` from the same vault item. No account values belong in Git or image builds.
 
 [Publish Folio](.github/workflows/deploy.yml) builds `meeting-bot` and `meeting-desktop` for amd64 and arm64 and pins the pair in [k8s/values.yaml](k8s/values.yaml). Argo CD tracks main. [Verify Folio on Kubernetes](.github/workflows/verify.yml) runs before publication in an isolated cluster. It checks authentication, desktop rendering, remote text entry, phone sizing and idle deletion.
 
-A [simulated call](tests/meet/call.html) checks that speaker and incoming WebRTC audio both produce Whisper rows in PostgreSQL. With credentials absent, a desktop request must report the missing key and perform no action. The test also exercises the admin presentation tools, video track termination and cleanup. Separate tests use scripted model responses to drive the real Freefall loop on a disposable desktop. These checks do not validate a live model, Google admission or the personal cluster rollout.
+A [simulated call](tests/meet/call.html) checks that speaker and incoming WebRTC audio both produce Whisper rows in PostgreSQL. Without a key, a request must report the missing configuration and leave the desktop off. A second call uses a scripted provider in an isolated test image. It checks the handoff, a live video frame before GUI input, a saved edit, status messages in Meet, stop, departure and pod deletion. Google admission, a real model and the personal cluster rollout require separate verification.
 
 ## Google Meet on local Kubernetes
 

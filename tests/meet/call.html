@@ -11,6 +11,7 @@
 <section hidden>
   <div data-message-id="history"><p data-message-text>@Folio leave</p></div>
   <textarea data-panel-focus-target></textarea>
+  <button aria-label="Send a message" disabled>Send</button>
 </section>
 <!-- Play once through the private speaker and once through a WebRTC peer.
      The recording has no wake word. It must never launch an app.
@@ -20,11 +21,46 @@
 <script>
   const chat = document.querySelector("#chat");
   const panel = document.querySelector("section");
+  const field = panel.querySelector("textarea");
+  const send = panel.querySelector("button");
+  const handoff = location.pathname === "/ddd-eeee-fff";
+  const requests = {
+    request: "@Folio open a browser",
+    handoff:
+      "@Folio: Share your screen and add Handoff complete to the open document, then save it.",
+    stop: "@Folio, Stop presenting.",
+    leave: "@Folio Leave this call.",
+  };
+  function message(id, text) {
+    const row = panel.firstElementChild.cloneNode(true);
+    row.dataset.messageId = id;
+    row.firstElementChild.textContent = text;
+    panel.append(row);
+  }
+  panel.addEventListener("input", () => {
+    send.disabled = !field.value.trim();
+  });
+  let sent = 0;
+  send.onclick = () => {
+    const text = field.value;
+    message("outgoing-" + ++sent, text);
+    field.value = "";
+    send.disabled = true;
+    void fetch(handoff ? "/notice" : "/unconfigured", {
+      method: "POST",
+      body: text,
+    });
+  };
   const present = document.querySelector("#present");
   const people = document.querySelector('[aria-label="People"]');
   const video = document.querySelector("video");
   const original = navigator.mediaDevices.getDisplayMedia;
   let stopped = false;
+  let firstFrame;
+  const canvas = document.createElement("canvas");
+  canvas.width = 1280;
+  canvas.height = 720;
+  const ctx = canvas.getContext("2d");
   present.onclick = async () => {
     const stream = await navigator.mediaDevices.getDisplayMedia({
       video: true,
@@ -38,18 +74,15 @@
       present.ariaLabel = "Present now";
       people.textContent = "2";
       video.srcObject = null;
+      if (handoff && stopped) void fetch("/ended", { method: "POST" });
     });
     video.srcObject = stream;
     await video.play();
     // Meet only confirms presentation after receiving a nonblank desktop.
-    const canvas = document.createElement("canvas");
-    canvas.width = 1280;
-    canvas.height = 1;
-    const ctx = canvas.getContext("2d");
-    function checkFrame() {
+    async function checkFrame() {
       if (track.readyState !== "live") return;
-      ctx.drawImage(video, 0, -360);
-      const pixels = ctx.getImageData(0, 0, 1280, 1).data;
+      ctx.drawImage(video, 0, 0);
+      const pixels = ctx.getImageData(0, 360, 1280, 1).data;
       if (
         video.videoWidth !== 1280 ||
         video.videoHeight !== 720 ||
@@ -58,6 +91,11 @@
         video.requestVideoFrameCallback(checkFrame);
         return;
       }
+      if (handoff) {
+        firstFrame = ctx.getImageData(0, 0, 1280, 720).data;
+        await fetch("/presented", { method: "POST" });
+      }
+      if (track.readyState !== "live") return;
       present.ariaLabel = "Stop presenting";
       people.textContent = "3";
     }
@@ -128,11 +166,24 @@
         }, 6500);
         return;
       }
-      if (action !== "request") return;
-      const row = panel.firstElementChild.cloneNode(true);
-      row.dataset.messageId = action;
-      row.firstElementChild.textContent = "@Folio open a browser";
-      panel.append(row);
+      if (action === "evidence" && handoff) {
+        // Require a visible change beyond a blinking caret. A frozen first
+        // frame must fail even if the desktop saved the file successfully.
+        ctx.drawImage(video, 0, 0);
+        const pixels = ctx.getImageData(0, 0, 1280, 720).data;
+        let changes = 0;
+        for (let i = 0; i < pixels.length; i += 4) {
+          if (Math.abs(firstFrame[i] - pixels[i]) > 64) changes++;
+        }
+        if (changes < 200) {
+          phase = "retry";
+          return;
+        }
+        const body = await new Promise((resolve) => canvas.toBlob(resolve));
+        if (body) await fetch("/frame", { method: "POST", body });
+        return;
+      }
+      if (Object.hasOwn(requests, action)) message(action, requests[action]);
     }, 500);
   };
 </script>

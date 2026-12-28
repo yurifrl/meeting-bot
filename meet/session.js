@@ -1,7 +1,8 @@
 import { login } from "./login.js";
 import { aloneTimer } from "./alone.js";
-import { readChat } from "./chat.js";
+import { readChat, sendNotice } from "./chat.js";
 import { readCaptions } from "./captions.js";
+import { notices } from "./freefall.js";
 import { leaveMeeting } from "./tools.js";
 export function meetCode(link) {
   if (typeof link !== "string") return null;
@@ -26,6 +27,7 @@ const admittedStates = [
   "Joined · waiting for audio",
   "Enable audio in Chrome",
 ];
+const approvedNotices = Object.values(notices);
 function audible(pcm) {
   for (let i = 0; i < pcm.length; i += 2) {
     if (Math.abs(pcm.readInt16LE(i)) > 32) return true;
@@ -55,15 +57,37 @@ export async function monitor(
   const canCaption = typeof speech.caption === "function";
   let captionsResumeAt = -Infinity;
   let lastCaptionAt = -1;
+  const outbox = [];
+  // Only fixed product copy can enter the page. The regular poll owns all
+  // browser I/O, so a notification cannot race login, capture or shutdown.
+  s.notify = (text) => {
+    if (
+      !s.admitted ||
+      s.stopped ||
+      s.finished ||
+      !approvedNotices.includes(text)
+    )
+      return;
+    if (outbox.length < 8 && outbox.at(-1)?.text !== text)
+      outbox.push({ text, attempts: 6 });
+  };
   const poll = async (stop) => {
     const chat =
       !stop && s.admitted
-        ? `if (!result.done) { try { result.requests = (${readChat})(); } catch {} }`
+        ? `if (!result.done) { try { result.requests = (${readChat})(${JSON.stringify(approvedNotices)}); } catch {} }`
         : "";
     const readSpeech =
       s.admitted && canCaption
         ? `try { result.captions = (${readCaptions})(${stop} || !!result.done); } catch {}`
         : "";
+    const notice = !stop && s.admitted && !s.stopped && outbox[0];
+    const notify = notice
+      ? `if (!result.done && !result.authFailed && ${JSON.stringify(admittedStates)}.includes(result.state)) {
+           try {
+             result.noticeHandled = (${sendNotice})(${JSON.stringify(notice.text)}, ${notice.attempts === 1});
+           } catch { result.noticeHandled = true; }
+         }`
+      : "";
     const expression = `(() => {
       if (location.origin !== 'https://meet.google.com' || location.pathname !== '/${code}' || !window.folioPoll)
         return {state:'Waiting for Meet',done:${!!s.admitted}};
@@ -75,6 +99,7 @@ export async function monitor(
       window.folioPoll.active = true;
       ${chat}
       ${readSpeech}
+      ${notify}
       return result;
     })()`;
     const {
@@ -85,8 +110,11 @@ export async function monitor(
       authFailed,
       otherParticipants,
       requests = [],
+      noticeHandled,
       captions = [],
     } = await evaluate(expression);
+    // An exception during click leaves delivery uncertain. Never send twice.
+    if (notice && (noticeHandled || --notice.attempts === 0)) outbox.shift();
     s.otherParticipants = otherParticipants;
     if (authFailed) {
       s.errors.meet =
@@ -131,7 +159,9 @@ export async function monitor(
           lastCaptionAt + 1,
           elapsed - captions.length + i + 1,
         );
-        await speech.caption({
+        // Captions use the same ordered write queue as Whisper. A retry must
+        // not hold up capture, chat, or departure. speech.end() drains it.
+        speech.caption({
           speaker,
           text,
           at: lastCaptionAt,
@@ -163,7 +193,7 @@ export async function monitor(
     s.state = "Opening Meet";
     await browser("open", url);
     const deadline = Date.now() + 300000;
-    while (!s.stopped && !s.errors.speech) {
+    while (!s.stopped) {
       if (await poll(false)) break;
       if (!s.admitted && !s.stopped && admittedStates.includes(s.state)) {
         s.admitted = true;
@@ -188,6 +218,7 @@ export async function monitor(
   } finally {
     s.state = "Finishing transcript";
     s.stopped = true;
+    outbox.length = 0;
     s.freefall?.close();
     await Promise.all([
       s.presentation?.close(),

@@ -8,11 +8,26 @@ echo "::add-mask::$password"
 kubectl -n folio create secret generic folio-admin --from-literal=ADMIN_PASSWORD="$password" \
   --from-literal=GOOGLE_ACCOUNT_1_EMAIL=listener@example.invalid --from-literal=GOOGLE_ACCOUNT_1_PASSWORD=fixture
 images=(-f k8s/values.yaml)
+base=$(awk '$1 == "desktopImage:" {print $2}' k8s/values.yaml)
 if [[ "${TEST_CANDIDATE:-}" == true ]]; then
-  images=(--set "image=ghcr.io/yurifrl/meeting-bot:sha-$GITHUB_SHA-amd64" \
-    --set "desktopImage=ghcr.io/yurifrl/meeting-desktop:sha-$GITHUB_SHA-amd64")
+  images=(--set "image=ghcr.io/yurifrl/meeting-bot:sha-$GITHUB_SHA-amd64")
+  base="ghcr.io/yurifrl/meeting-desktop:sha-$GITHUB_SHA-amd64"
 fi
+# Keep the application, Freefall parser, Brain and SafetyGate intact. Replace
+# just the vendor adapter in a local image that is never published.
+[[ "$base" == ghcr.io/yurifrl/meeting-desktop:sha-* ]]
+docker build --network=none --build-arg "BASE=$base" -t folio-ci-desktop:fixture -f - tests/meet <<'DOCKER'
+ARG BASE
+FROM ${BASE}
+USER root
+RUN --mount=type=bind,source=provider.py,target=/tmp/provider.py \
+    /usr/local/lib/freefall/python/bin/python3 -IB -c \
+    'from importlib.util import find_spec; from pathlib import Path; Path(find_spec("freefall.providers.openrouter").origin).write_bytes(Path("/tmp/provider.py").read_bytes())'
+USER 1000:1000
+DOCKER
+kind load docker-image folio-ci-desktop:fixture --name folio-ci
 helm install folio charts/meeting -n folio "${images[@]}" \
+  --set desktopImage=folio-ci-desktop:fixture,freefallProvider=openrouter:folio-ci \
   --set adminOrigin=https://localhost:8443,adminSecret=folio-admin,googleSecret=folio-admin,postgres.enabled=true --wait --timeout 4m
 # Route only the disposable Listener's Chromium to the loopback fixture.
 kubectl -n folio set env deployment/folio-server CHROME_EXECUTABLE=/tmp/meet/chrome
@@ -149,11 +164,11 @@ kubectl -n folio-desktops exec "$pod" -c desktop -- sh -ec '
 echo "A scripted provider drove the real Freefall loop on Sway with admin closed"
 kubectl -n folio-desktops wait --for=delete "$pod" --timeout=140s
 
-# Run the unmodified server, browser, speaker, Whisper, Postgres and desktop
-# together. Only the external pages are simulated. No admin viewer is open.
+# Run the Listener, speaker, Whisper and Postgres against simulated external
+# pages with no model key and no admin viewer. No GUI should start on join.
 listener=(kubectl -n folio exec -i deployment/folio-server -c server --)
 mkdir meet
-cp -R "$GITHUB_WORKSPACE"/tests/meet/. meet/
+cp "$GITHUB_WORKSPACE"/tests/meet/{call.html,chrome,command.wav,server.js} meet/
 CGO_ENABLED=0 go build -C "$GITHUB_WORKSPACE/lab/relay" -o "$PWD/meet/relay" .
 openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=localhost \
   -keyout meet/key.pem -out meet/cert.pem -days 1 2>/dev/null
@@ -172,6 +187,9 @@ pod="pod/folio-$meeting"
 phase() {
   printf '%s' "$1" | "${listener[@]}" sh -c 'cat > /tmp/meet/phase'
 }
+wait_for_marker() {
+  "${listener[@]}" timeout 30s sh -ec 'until test -s "/tmp/meet/$1"; do sleep 0.2; done' sh "$1"
+}
 wait_for_call() {
   for attempt in {1..100}; do
     call=$(api "$url/$meeting")
@@ -187,17 +205,18 @@ check_audio() {
   wait_for_call ".connection.admitted and (.segments | length >= $1)"
   jq '.segments[-1]' <<<"$call"
   jq -e --argjson count "$1" '(.segments | length == $count) and .desktop == "stopped"
-    and .connection.freefall == {"state":"ready"}
+    and .connection.freefall.state == "ready" and .connection.freefall.owner == "meeting"
     and (.segments[-1] | .speaker == "Google Meet" and .lang == "en" and (.body | test("open.*browser"; "i")))' <<<"$call"
-  [[ $(jq -r .desktop <<<"$call") == stopped ]]
+  no_desktop
+}
+no_desktop() {
+  kubectl -n folio-desktops get pods -l app=folio-desktop -o json | jq -e '.items | length == 0'
 }
 check_audio 1
 echo "Whisper saved private speaker playback without captions or a desktop"
 phase rtc
 check_audio 2
 echo "Whisper separately saved the incoming WebRTC track without starting the graphical session"
-kubectl -n folio-desktops wait --for=condition=Ready "$pod" --timeout=90s
-kubectl -n folio-desktops exec "$pod" -- sh -ec 'test ! -e "$XDG_RUNTIME_DIR/activate"'
 
 open_admin
 agent-browser set viewport 1440 1040
@@ -206,21 +225,23 @@ agent-browser wait '#shareScreen:enabled'
 agent-browser wait --fn 'document.querySelector("#desktop").hidden && !document.querySelector("#desktop").hasAttribute("src")'
 agent-browser screenshot "$RUNNER_TEMP/folio-demand-1440x1040.png"
 agent-browser close
-# No real model key in release CI. Addressed chat must reach Freefall and
-# explicitly report the missing key, with no handler in the Listener.
+# Missing credentials must never start the desktop or run a shortcut.
 phase request
 wait_for_call '.connection.freefall.state == "unconfigured" and .desktop == "stopped"'
-kubectl -n folio-desktops exec "$pod" -- sh -ec 'test ! -e "$XDG_RUNTIME_DIR/activate"'
-echo "A new Meet request reached its own pod without a model or a shortcut"
+wait_for_marker unconfigured-1
+no_desktop
+phase caption
+wait_for_call '(.segments | length == 3) and .connection.freefall.state == "unconfigured" and .desktop == "stopped"'
+jq -e '(.segments[-1] | .speaker == "Test speaker" and .lang == null and .body == "Hey, Folio, open a browser.")' <<<"$call"
+wait_for_marker unconfigured-2
+no_desktop
+echo "Addressed chat and speech with no key left the desktop off"
 tool() {
   api --json "$(jq -nc --arg name "$1" '{name:$name}')" "$url/$meeting/tool" | jq -e '. == true'
 }
 tool share_screen
 wait_for_call '.desktop == "ready" and .connection.presentation.state == "sharing"'
 echo "The share_screen tool started the graphical desktop and delivered nonblank video"
-phase caption
-wait_for_call '(.segments | length == 3) and .connection.freefall.state == "unconfigured"'
-jq -e '(.segments[-1] | .speaker == "Test speaker" and .lang == null and .body == "Hey, Folio, open a browser.")' <<<"$call"
 kubectl -n folio-desktops exec "$pod" -c gateway -- sh -ec \
   'swaymsg -s "$XDG_RUNTIME_DIR"/sway-ipc.*.sock -r -t get_tree' | \
   jq -e '[.. | objects | select(.app_id? == "netsurf-gtk")] | length == 0'
@@ -236,6 +257,70 @@ wait_for_call '.connection.presentation.state == "idle" and .desktop == "ready"'
 phase confirm
 "${listener[@]}" timeout 15s sh -ec 'until test -f /tmp/meet/stopped; do sleep 0.25; done'
 tool leave
-wait_for_call '.connection | .active == false and .state == "Disconnected" and .leaveReason == "Left Meet on request"'
+wait_for_call '.connection | .active == false and .state == "Disconnected" and .freefall.owner == "none" and .leaveReason == "Left Meet on request"'
 kubectl -n folio-desktops wait --for=delete "$pod" --timeout=60s
 echo "The Listener stopped the video, left and removed the meeting pod"
+
+# Only the Kind image recognizes this sentinel. The Deployment picks up the
+# optional key on restart. The next on-demand desktop receives it on creation.
+kubectl -n folio-desktops create secret generic folio-freefall --from-literal=OPENROUTER_API_KEY=fixture-only
+kubectl -n folio-desktops rollout restart deployment/folio-meeting-ai
+kubectl -n folio-desktops rollout status deployment/folio-meeting-ai --timeout=90s
+phase listen
+meeting=$(api --json '{"title":"CI handoff","link":"https://meet.google.com/ddd-eeee-fff"}' "$url/meetings" | jq -er .)
+pod="pod/folio-$meeting"
+check_audio 1
+
+meeting_trace() {
+  kubectl -n folio-desktops exec deployment/folio-meeting-ai -- cat /tmp/folio-provider.jsonl |
+    jq -se 'map(.event) == ["share_and_task"]'
+}
+desktop_trace() {
+  kubectl -n folio-desktops exec "$pod" -c gateway -- cat /tmp/folio-provider.jsonl
+}
+
+# The desktop must confirm the presentation grant after proving vision works.
+# No admin is present for either decision or the subsequent action.
+phase handoff
+wait_for_call '.desktop == "ready" and .connection.freefall.owner == "desktop" and .connection.presentation.state == "sharing"'
+for notice in starting sharing done; do
+  wait_for_marker "notice-$notice"
+done
+meeting_trace
+presented=$("${listener[@]}" cat /tmp/meet/presented)
+desktop_trace | jq -se --argjson live "$presented" '
+  map(.event) == ["vision_ready","share_and_task","plan","verify"] and .[1].at <= $live and .[2].at >= $live'
+kubectl -n folio-desktops exec "$pod" -c desktop -- sh -ec \
+  'test "$(grep -cx "Handoff complete" "$HOME/Meeting notes.txt")" = 1'
+echo "The meeting AI requested sharing once. Meet received video before Freefall edited and saved the note."
+
+phase evidence
+wait_for_marker captured
+"${listener[@]}" cat /tmp/meet/frame.png > "$RUNNER_TEMP/folio-meet-video-1280x720.png"
+open_admin
+agent-browser set viewport 1440 1040
+agent-browser wait --fn 'document.querySelector("#desktop")?.contentDocument?.querySelector("canvas[data-live]") && !document.querySelector("#stopSharing").hidden' --timeout 45000
+agent-browser screenshot "$RUNNER_TEMP/folio-handoff-1440x1040.png"
+agent-browser close
+
+phase stop
+wait_for_call '.connection.presentation.state == "idle" and .connection.freefall.owner == "desktop" and .desktop == "ready"'
+wait_for_marker notice-stopped
+wait_for_marker ended
+# Attach to the gateway before the final command. The desktop is ephemeral
+# and may have disappeared by the time Folio confirms its departure.
+kubectl -n folio-desktops exec "$pod" -c gateway -- timeout 30s sh -ec '
+  echo watching
+  until grep -q leave /tmp/folio-provider.jsonl; do sleep 0.05; done
+  cat /tmp/folio-provider.jsonl
+' | {
+  read -r marker
+  [[ "$marker" == watching ]]
+  phase leave
+  jq -se 'map(.event) == ["vision_ready","share_and_task","plan","verify","stop_sharing","leave"]'
+}
+wait_for_call '.connection | .active == false and .state == "Disconnected" and .freefall.owner == "none" and .leaveReason == "Left Meet on request"'
+kubectl -n folio-desktops wait --for=delete "$pod" --timeout=60s
+meeting_trace
+no_desktop
+echo "Freefall handled the follow-up chat. Video ended, Folio left and the desktop was deleted."

@@ -6,7 +6,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from freefall.commands import Command
 from freefall.providers.fake import FakeProvider
@@ -62,6 +62,69 @@ class Display:
 
 
 class AgentTest(unittest.IsolatedAsyncioTestCase):
+    async def test_provider_probe_uses_only_the_synthetic_image(self):
+        class Probe(FakeProvider):
+            async def stream(self, messages, *, images, **kwargs):
+                (self.frame,) = images
+                async for chunk in super().stream(messages, images=images, **kwargs):
+                    yield chunk
+
+        with patch.object(agent, "run", AsyncMock()) as command:
+            for color in ("blue", "red"):
+                answer = {"name": "vision_ready", "type": "choice", "choice": color}
+                model = Probe(script=json.dumps({"answers": [answer]}))
+                result = await agent.respond({"check": "vision"}, model, agent.Desktop())
+                self.assertEqual(result, {"ready": True} if color == "blue" else {"status": "error"})
+                self.assertEqual(len(model.calls), 1)
+                payload = json.loads(model.calls[0]["messages"][-1].content)
+                self.assertEqual(payload["text"], "")
+                self.assertIsNone(payload["state"])
+                with Image.open(io.BytesIO(model.frame.jpeg)) as image:
+                    self.assertEqual(image.size, (64, 64))
+                    red, green, blue = image.getextrema()
+                    self.assertLess(max(red[1], green[1]), 10)
+                    self.assertGreater(blue[0], 245)
+            command.assert_not_called()
+
+    async def test_handoff_checks_capture_and_input_without_inference(self):
+        model, display, desktop = Model(), Display(), agent.Desktop()
+        with patch.object(agent, "run", display):
+            self.assertEqual(await agent.respond({"check": True}, None, desktop),
+                             {"status": "unconfigured"})
+            self.assertEqual(await agent.respond({"check": True}, model, desktop),
+                             {"ready": True})
+        self.assertTrue(desktop.ring.newest().jpeg)
+        self.assertEqual(display.calls, [(("tailremote", "--folio-input"), None)])
+        self.assertEqual(desktop.actions, 0)
+        self.assertFalse(model.calls)
+
+    async def test_handoff_needs_both_capture_and_input(self):
+        for failing in ("grim", "tailremote"):
+            async def unavailable(*args, text=None):
+                if args[0] == failing:
+                    raise RuntimeError("Unavailable")
+                return await Display()(*args, text=text)
+
+            with patch.object(agent, "run", unavailable), self.assertRaises(RuntimeError):
+                await agent.respond({"check": True}, Model(), agent.Desktop())
+
+    async def test_presentation_is_context_and_the_goal_is_unchanged(self):
+        goal = "Share your screen and draft a poem"
+        for sharing in (True, False):
+            model = Model('type "A poem"\n', 'done "Written"\n')
+            data = {"task": goal, "sharing": sharing}
+            with patch.object(agent, "run", Display()):
+                result = await agent.respond(data, model, agent.Desktop())
+            self.assertEqual(result, {"status": "done", "actions": 1})
+            messages = " ".join(m.content for m in model.calls[0]["messages"])
+            self.assertIn(goal, messages)
+            self.assertIn("Meet presentation was " + ("active" if sharing else "off"), messages)
+        with patch.object(agent, "run", AsyncMock()) as command:
+            for invalid in [{"check": True, "task": goal}, {"task": goal, "sharing": "yes"}]:
+                self.assertEqual(await agent.respond(invalid, Model(), agent.Desktop()),
+                                 {"status": "blocked", "actions": 0})
+            command.assert_not_called()
+
     async def test_no_request_bypasses_the_model(self):
         with patch.object(agent, "run", AsyncMock()) as command:
             for text in ["open a browser", "Sort my tabs", "abrir o navegador", "press enter"]:
@@ -151,6 +214,35 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(display.calls, [])
         self.assertFalse(any("Desktop.watch" in str(t) for t in asyncio.all_tasks()))
 
+    async def test_gateway_termination_reaps_an_inflight_process(self):
+        started = asyncio.Event()
+
+        async def pending(_):
+            started.set()
+            await asyncio.Future()
+
+        proc = Mock(returncode=None, communicate=pending, wait=AsyncMock())
+        loop = asyncio.get_running_loop()
+        with (
+            patch.object(loop, "add_signal_handler") as handler,
+            patch.object(loop, "remove_signal_handler"),
+            patch.object(asyncio, "create_subprocess_exec", AsyncMock(return_value=proc)),
+            patch.dict(agent.os.environ, dict(SWAYSOCK="mock", XDG_RUNTIME_DIR="mock",
+                                              WAYLAND_DISPLAY="mock", FREEFALL_PROVIDER="mock")),
+            patch.object(agent, "get_provider", return_value=Model()),
+            patch.object(sys, "stdin", io.StringIO('{"check":true}')),
+            patch.object(sys, "stdout", io.StringIO()) as output,
+        ):
+            task = asyncio.create_task(agent.main())
+            await asyncio.wait_for(started.wait(), timeout=1)
+            sig, cancel = handler.call_args.args
+            self.assertEqual(sig, agent.signal.SIGTERM)
+            cancel()
+            await task
+            self.assertEqual(json.loads(output.getvalue()), {"status": "stopped", "actions": 0})
+        proc.kill.assert_called_once()
+        proc.wait.assert_awaited_once()
+
 
 @unittest.skipUnless(SWAY, "requires a disposable Sway desktop")
 class SwayTest(unittest.IsolatedAsyncioTestCase):
@@ -183,6 +275,10 @@ class SwayTest(unittest.IsolatedAsyncioTestCase):
                 return result
 
         await self.wait_for_app("mousepad")
+        check = Model()
+        self.assertEqual(await agent.respond({"check": True}, check, agent.Desktop()),
+                         {"ready": True})
+        self.assertFalse(check.calls)
         desktop = agent.Desktop()
         model = Model('press ctrl+end\npress return\ntype "Freefall checked"\npress ctrl+s\n',
                       'done "Edited"\n')

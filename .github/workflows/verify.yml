@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   desktop:
-    timeout-minutes: 14
+    timeout-minutes: 18
     runs-on: ubuntu-24.04
     env:
       KUBECONFIG: /tmp/folio-ci.kubeconfig
@@ -23,19 +23,22 @@ jobs:
           if ! command -v kind; then
             go install sigs.k8s.io/kind@v0.30.0
             export PATH="$PATH:$(go env GOPATH)/bin"
+            echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           fi
           kind create cluster --name folio-ci --wait 120s
           npm install --global agent-browser@0.45.1
-      - name: Verify the admin desktop, speech and chat in Kubernetes
+      - name: Verify the desktop, speech, chat and agent handoff in Kubernetes
         env:
           TEST_CANDIDATE: ${{ inputs.candidate }}
         run: bash tests/kubernetes.sh
       - name: Save screenshots from the disposable meeting
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: folio-desktop
           path: ${{ runner.temp }}/folio-*x*.png
           retention-days: 3
+          if-no-files-found: ignore
       - name: Report readiness and application errors
         if: failure()
         run: |

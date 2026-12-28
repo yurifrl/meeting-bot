@@ -1,11 +1,12 @@
-// The private pod endpoint accepts only Folio's per-pod bearer key.
-// The browser never receives the key or an address inside the cluster.
+// The meeting Deployment accepts only text from Folio's server. A desktop pod
+// additionally requires its own private bearer key for every request.
 import { timingSafeEqual } from "node:crypto";
 import { readdir, writeFile } from "node:fs/promises";
 
-const key = process.env.FOLIO_DESKTOP_KEY;
-if (!key) throw Error("Missing desktop key");
-const expected = Buffer.from("Bearer " + key);
+const meeting = process.argv[2] === "--meeting";
+const key = meeting ? undefined : process.env.FOLIO_DESKTOP_KEY;
+if (!meeting && !key) throw Error("Missing desktop key");
+const expected = key && Buffer.from("Bearer " + key);
 delete process.env.FOLIO_DESKTOP_KEY;
 
 const python = "/usr/local/lib/freefall/python/bin/python3";
@@ -140,10 +141,18 @@ function activate() {
 // A single desktop owns the switch, including across viewer reconnects.
 let enabled = process.env.FOLIO_FREEFALL_OFF !== "1";
 let revision = 0;
-let epoch = new AbortController();
+let switchVersion = 0;
+let authority = new AbortController();
 let busy = false;
-let manualInput = 0;
+let handoffRevision;
+const started = new Set();
 let taskController;
+function revoke() {
+  revision++;
+  authority.abort();
+  authority = new AbortController();
+  taskController?.abort();
+}
 function switchStatus() {
   return "freefall " + (enabled ? (configured ? "on" : "unconfigured") : "off");
 }
@@ -151,12 +160,18 @@ function switchStatus() {
 // Only a fixed shortcut reaches TailRemote. Clipboard contents, including
 // line breaks, are never parsed as input commands or process arguments.
 async function paste(ws, payload) {
+  let text;
+  try {
+    text = JSON.parse(payload);
+  } catch {
+    return ws.sendText("paste error");
+  }
+  if (typeof text !== "string" || !text || text.includes("\0"))
+    return ws.sendText("paste error");
+  if (enabled) revoke();
   if (busy) return ws.sendText("paste busy");
   busy = true;
   try {
-    const text = JSON.parse(payload);
-    if (typeof text !== "string" || !text || text.includes("\0"))
-      return ws.sendText("paste error");
     const copy = Bun.spawn(["wl-copy", "--type", "text/plain;charset=utf-8"], {
       env: { ...process.env },
       stdin: Buffer.from(text),
@@ -182,10 +197,8 @@ async function freefall(ws, request) {
   if (request === "on" || request === "off") {
     if (enabled !== (request === "on")) {
       enabled = request === "on";
-      revision++;
-      epoch.abort();
-      epoch = new AbortController();
-      taskController?.abort();
+      switchVersion++;
+      revoke();
       ws.publish("freefall", switchStatus());
     }
     return ws.sendText(switchStatus());
@@ -195,11 +208,12 @@ async function freefall(ws, request) {
   if (!request.startsWith("run ") || !validTask(task))
     return ws.sendText("freefall unsupported");
   if (busy) return ws.sendText("freefall busy");
-  const version = revision;
+  const version = switchVersion;
   const result = await runTask(task, ws.data.viewer.signal).catch(() => ({
     status: "error",
   }));
-  if (version === revision && ws.readyState === 1)
+  // Manual input should report cancellation. A switch cycle supersedes it.
+  if (version === switchVersion && ws.readyState === 1)
     ws.sendText("freefall " + result.status);
 }
 
@@ -212,7 +226,7 @@ function validTask(task) {
   );
 }
 
-// Pass text on stdin. Neither child can return arbitrary text to the Listener.
+// Pass text on stdin and validate each child response before returning it.
 async function invoke(script, input, env, signal, timeout) {
   signal.throwIfAborted();
   const child = Bun.spawn([python, "-EB", "/opt/folio/" + script], {
@@ -239,7 +253,148 @@ async function invoke(script, input, env, signal, timeout) {
 // or stop request must be able to reach the Listener while the task runs.
 let intake = Promise.resolve();
 let queued = 0;
-async function deliver(req) {
+async function classify(data, signal) {
+  const { source, text, context = { sharing: false, starting: false } } = data;
+  if (
+    !["chat", "speech"].includes(source) ||
+    typeof text !== "string" ||
+    !text.trim() ||
+    text.includes("\0") ||
+    (meeting && !data.context) ||
+    typeof context?.sharing !== "boolean" ||
+    typeof context.starting !== "boolean" ||
+    (context.pending !== undefined && typeof context.pending !== "boolean") ||
+    Object.keys(context).length !== (context.pending === undefined ? 2 : 3) ||
+    Object.keys(data).length !== (meeting || !data.context ? 3 : 4)
+  )
+    return new Response(null, { status: 400 });
+  if (queued >= 32) return Response.json({ status: "busy" });
+  queued++;
+  const decision = intake.then(() =>
+    invoke(
+      "intake.py",
+      { source, text, context },
+      configured
+        ? { FREEFALL_PROVIDER: provider, FREEFALL_API_KEY: modelKey }
+        : {},
+      signal,
+      15000,
+    ),
+  );
+  intake = decision.then(
+    () => queued--,
+    () => queued--,
+  );
+  const result = await decision;
+  const size = Object.keys(result).length;
+  if (!size) return Response.json({});
+  if (size === 1 && ["error", "unconfigured", "busy"].includes(result.status))
+    return Response.json({ status: result.status });
+  if (!configured) return Response.json({ status: "unconfigured" });
+  if (
+    size === 1 &&
+    (["leave", "start_desktop", "stop_sharing", "share_screen"].includes(
+      result.tool,
+    ) ||
+      (result.tool === "cancel_pending" && context.pending === true))
+  )
+    return Response.json({ tool: result.tool });
+  // Intake strips only the wake address and whitespace. Never forward a
+  // rewritten goal or additional fields from a provider.
+  if (
+    size === 2 &&
+    (["desktop_task", "share_and_task"].includes(result.tool) ||
+      (result.tool === "replace_pending" && context.pending === true)) &&
+    validTask(result.task) &&
+    result.task === result.task.trim() &&
+    text.trimEnd().endsWith(result.task)
+  )
+    return Response.json({ tool: result.tool, task: result.task });
+  return Response.json({ status: "error" });
+}
+
+function agent(input, signal, timeout) {
+  return invoke(
+    "agent.py",
+    input,
+    { ...process.env, FREEFALL_PROVIDER: provider, [keys[vendor]]: modelKey },
+    signal,
+    timeout,
+  );
+}
+
+// A single synthetic image verifies vision support across handoffs. Keep the
+// probe isolated from desktop sockets, user content and individual requests.
+let visionProbe;
+let retryAt = 0;
+function visionReady() {
+  if (!visionProbe && Date.now() >= retryAt) {
+    visionProbe = invoke(
+      "agent.py",
+      { check: "vision" },
+      { FREEFALL_PROVIDER: provider, [keys[vendor]]: modelKey },
+      AbortSignal.timeout(8000),
+      7500,
+    )
+      .then(
+        (result) => result.ready === true && Object.keys(result).length === 1,
+      )
+      .catch(() => false)
+      .then((ready) => {
+        if (!ready) {
+          visionProbe = undefined;
+          retryAt = Date.now() + 120000;
+        }
+        return ready;
+      });
+  }
+  return visionProbe ?? false;
+}
+
+async function handoff(data, signal) {
+  if (Object.keys(data).length !== 1)
+    return new Response(null, { status: 400 });
+  if (!enabled) return Response.json({ status: "off" });
+  if (!configured) return Response.json({ status: "unconfigured" });
+  if (display !== "ready" || Date.now() < retryAt)
+    return Response.json({ status: "error" });
+  // Recheck a reconnect even if the switch did not change during the outage.
+  handoffRevision = undefined;
+  const result = await agent({ check: true }, signal, 11000);
+  if (
+    result.ready !== true ||
+    Object.keys(result).length !== 1 ||
+    !(await visionReady())
+  )
+    return Response.json({ status: "error" });
+  if (!signal.aborted && data.revision === revision) handoffRevision = revision;
+  return Response.json({ ready: true });
+}
+
+async function execute(data, signal) {
+  const { id, task, sharing, issued } = data;
+  if (
+    Object.keys(data).length !== 5 ||
+    !Number.isFinite(issued) ||
+    typeof id !== "string" ||
+    !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id) ||
+    !validTask(task) ||
+    typeof sharing !== "boolean"
+  )
+    return new Response(null, { status: 400 });
+  if (
+    display !== "ready" ||
+    handoffRevision !== revision ||
+    started.has(id.toLowerCase())
+  )
+    return new Response(null, { status: 409 });
+  if (busy) return Response.json({ status: "busy", actions: 0 });
+  // Keep IDs only. Never replay an accepted action, even after a lost reply.
+  started.add(id.toLowerCase());
+  return Response.json(await runTask(task, signal, sharing));
+}
+
+async function deliver(req, path) {
   if (
     req.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !==
     "application/json"
@@ -247,79 +402,43 @@ async function deliver(req) {
     return new Response(null, { status: 415 });
   const data = await req.json().catch(() => null);
   if (
-    !Number.isSafeInteger(data?.revision) ||
-    !["chat", "speech"].includes(data.source) ||
-    typeof data.text !== "string" ||
-    !data.text.trim() ||
-    data.text.includes("\0") ||
-    Object.keys(data).length !== 3
+    !data ||
+    typeof data !== "object" ||
+    Array.isArray(data) ||
+    (!meeting && !Number.isSafeInteger(data.revision))
   )
     return new Response(null, { status: 400 });
+  const signal = meeting
+    ? req.signal
+    : AbortSignal.any([req.signal, authority.signal]);
   const stale = () =>
-    !enabled || req.signal.aborted || data.revision !== revision;
+    signal.aborted ||
+    (!meeting &&
+      (data.revision !== revision || (!enabled && path !== "/handoff")));
   if (stale()) return new Response(null, { status: 409 });
-  const signal = AbortSignal.any([req.signal, epoch.signal]);
-  const occupied = busy;
-  const inputAtStart = manualInput;
+  let response;
   try {
-    if (queued >= 32) return Response.json({ status: "busy", actions: 0 });
-    queued++;
-    const decision = intake.then(() =>
-      invoke(
-        "intake.py",
-        { source: data.source, text: data.text },
-        configured
-          ? { FREEFALL_PROVIDER: provider, FREEFALL_API_KEY: modelKey }
-          : {},
-        signal,
-        15000,
-      ),
-    );
-    intake = decision.then(
-      () => queued--,
-      () => queued--,
-    );
-    const result = await decision;
-    if (stale()) return new Response(null, { status: 409 });
-    const size = Object.keys(result).length;
-    if (!size) return Response.json({});
-    if (size !== 1) throw Error("Invalid decision");
-    if (["off", "error", "unconfigured"].includes(result.status))
-      return Response.json({ status: result.status });
-    if (!configured) return Response.json({ status: "unconfigured" });
-    if (
-      ["leave", "start_desktop", "stop_sharing", "share_screen"].includes(
-        result.tool,
-      )
-    )
-      return Response.json({ tool: result.tool });
-    if (!validTask(result.task)) throw Error("Invalid task");
-    if (occupied || busy) return Response.json({ status: "busy", actions: 0 });
-    // A delayed decision must not take control back after a manual edit.
-    if (inputAtStart !== manualInput)
-      return Response.json({ status: "stopped", actions: 0 });
-    const outcome = await runTask(result.task, signal);
-    if (stale()) return new Response(null, { status: 409 });
-    return Response.json(outcome);
+    if (path === "/events") response = await classify(data, signal);
+    else if (path === "/handoff") response = await handoff(data, signal);
+    else response = await execute(data, signal);
   } catch {
-    if (stale()) return new Response(null, { status: 409 });
-    return Response.json({ status: "error" });
+    response = Response.json(
+      path === "/tasks" ? { status: "error", actions: 0 } : { status: "error" },
+    );
   }
+  return stale() ? new Response(null, { status: 409 }) : response;
 }
 
-async function runTask(task, source) {
+async function runTask(task, source, sharing) {
   if (!configured) return { status: "unconfigured", actions: 0 };
   busy = true;
   taskController = new AbortController();
   const signal = AbortSignal.any([source, taskController.signal]);
   try {
     signal.throwIfAborted();
-    await activate();
     if (display !== "ready") throw Error("Display unavailable");
-    const result = await invoke(
-      "agent.py",
-      task,
-      { ...process.env, FREEFALL_PROVIDER: provider, [keys[vendor]]: modelKey },
+    const result = await agent(
+      sharing === undefined ? task : { task, sharing },
       signal,
       120000,
     );
@@ -347,7 +466,7 @@ async function runTask(task, source) {
   }
 }
 
-if (!external) {
+if (!external && !meeting) {
   await activate();
   if (display !== "ready") throw Error("Desktop unavailable");
 }
@@ -357,8 +476,12 @@ Bun.serve({
   hostname: "0.0.0.0",
   maxRequestBodySize: 16384,
   fetch(req, server) {
-    if (!authorized(req)) return new Response(null, { status: 403 });
     const path = new URL(req.url).pathname;
+    if (meeting) {
+      if (path === "/healthz" && req.method === "GET")
+        return Response.json({ ok: true });
+      if (path !== "/events") return new Response(null, { status: 404 });
+    } else if (!authorized(req)) return new Response(null, { status: 403 });
     if (path === "/freefall") {
       if (req.method !== "GET") return new Response(null, { status: 405 });
       return Response.json(
@@ -366,14 +489,14 @@ Bun.serve({
         { headers: { "Cache-Control": "no-store" } },
       );
     }
-    if (path === "/display" || path === "/events") {
+    if (["/display", "/events", "/handoff", "/tasks"].includes(path)) {
       if (req.method !== "POST") return new Response(null, { status: 405 });
       if (path === "/display") {
         void activate();
         return Response.json({ display });
       }
-      server.timeout(req, 190);
-      return deliver(req);
+      server.timeout(req, path === "/handoff" ? 20 : 190);
+      return deliver(req, path);
     }
     if (path !== "/stream") return new Response(null, { status: 403 });
     if (display !== "ready") return new Response(null, { status: 409 });
@@ -382,44 +505,53 @@ Bun.serve({
     if (!server.upgrade(req, { data: {} }))
       return new Response(null, { status: 400 });
   },
-  websocket: {
-    idleTimeout: 120,
-    maxPayloadLength: 16384,
-    backpressureLimit: 4194304,
-    closeOnBackpressureLimit: true,
-    async open(ws) {
-      ws.data.viewer = new AbortController();
-      const proc = (ws.data.proc = start());
-      ws.subscribe("freefall");
-      try {
-        for await (const packet of frames(proc)) {
-          if (ws.sendBinary(packet) === 0) break;
-        }
-      } catch (error) {
-        if (ws.readyState === 1) console.error(error.message);
-      } finally {
-        ws.close(1011);
-      }
-    },
-    message(ws, line) {
-      if (typeof line !== "string" || /[\r\n\0]/.test(line))
-        return ws.close(1008);
-      // Direct input from an admin takes control away from the agent.
-      if (/^(button |key 1 |wheel |text |paste )/.test(line)) {
-        manualInput++;
-        taskController?.abort();
-      }
-      if (line.startsWith("paste ")) return paste(ws, line.slice(6));
-      if (!line.startsWith("freefall run ") && Buffer.byteLength(line) > 384)
-        return ws.close(1008);
-      if (line.startsWith("freefall ")) return freefall(ws, line.slice(9));
-      const input = ws.data.proc.stdin;
-      input.write(line + "\n");
-      input.flush();
-    },
-    close(ws) {
-      ws.data.viewer.abort();
-      stop(ws.data.proc);
-    },
-  },
+  websocket: meeting
+    ? undefined
+    : {
+        idleTimeout: 120,
+        maxPayloadLength: 16384,
+        backpressureLimit: 4194304,
+        closeOnBackpressureLimit: true,
+        async open(ws) {
+          ws.data.viewer = new AbortController();
+          const proc = (ws.data.proc = start());
+          ws.subscribe("freefall");
+          try {
+            for await (const packet of frames(proc)) {
+              if (ws.sendBinary(packet) === 0) break;
+            }
+          } catch (error) {
+            if (ws.readyState === 1) console.error(error.message);
+          } finally {
+            ws.close(1011);
+          }
+        },
+        message(ws, line) {
+          if (typeof line !== "string" || /[\r\n\0]/.test(line))
+            return ws.close(1008);
+          if (line.startsWith("paste ")) return paste(ws, line.slice(6));
+          if (
+            !line.startsWith("freefall run ") &&
+            Buffer.byteLength(line) > 384
+          )
+            return ws.close(1008);
+          if (line.startsWith("freefall ")) return freefall(ws, line.slice(9));
+          // Passive cursor motion and release events do not revoke a handoff.
+          if (
+            enabled &&
+            line !== "wheel 0 0" &&
+            /^(button [0-4] 1|key 1 (?:[0-9]|1[0-5]) [a-zA-Z0-9]{1,39}|wheel -?\d{1,4} -?\d{1,4}|text .+)$/.test(
+              line,
+            )
+          )
+            revoke();
+          const input = ws.data.proc.stdin;
+          input.write(line + "\n");
+          input.flush();
+        },
+        close(ws) {
+          ws.data.viewer.abort();
+          stop(ws.data.proc);
+        },
+      },
 });

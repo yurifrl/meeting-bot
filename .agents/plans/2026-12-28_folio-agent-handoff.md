@@ -7,7 +7,7 @@ tags: [folio, google-meet, freefall, architecture]
 
 # Folio meeting and desktop AI handoff
 
-**Proposed behavior.** Participants always address Folio in Meet. They never have to select an AI or open admin. The meeting AI handles text. Freefall can also see and operate the desktop. Both can use the same model provider.
+**Handoff contract.** Participants always address Folio in Meet. They never have to select an AI or open admin. The meeting AI handles text. Freefall can also see and operate the desktop. Both can use the same model provider.
 
 The **Listener** stays in the call, captures audio and chat, and saves the transcript. Dispatch runs independently so a slow model, tool call or desktop startup cannot block the next audio batch. Retry speech failures and mark any transcript gap. Keep captions as a fallback.
 
@@ -39,5 +39,7 @@ Starting a desktop alone never grants permission to present. Stopping a presenta
 The handoff covers desktop startup and failure. Loss of the Listener or the cluster can still interrupt the call. Report that separately and never claim a share succeeded without confirmation from Meet.
 
 ## Release checks
+
+The server allows ten minutes for startup by default. The same desktop image supplies a private meeting AI Deployment and the per-meeting pods. A cold presentation requires Freefall to confirm the pending presentation after takeover. A failed stop blocks further GUI work until the track state is known.
 
 Exercise a slow image pull, a duplicate event, stop during startup or transcription, a busy desktop, a crash during an action and late results after leave. Verify continuous saved audio, one active AI, no duplicate side effects, and no presentation without a current request. Test the real model and Meet separately from scripted GitHub checks.

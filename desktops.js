@@ -78,8 +78,7 @@ export function desktopPod(id, image, key) {
           ],
           ports: [{ name: "stream", containerPort: port }],
           readinessProbe: { tcpSocket: { port }, periodSeconds: 2 },
-          // A dormant pod has no compositor. A terminated GUI container is
-          // terminal even while the gateway is running (restartPolicy: Never).
+          // The gateway can listen before Sway can produce a frame.
           livenessProbe: { tcpSocket: { port }, periodSeconds: 5 },
         },
         {
@@ -148,7 +147,9 @@ function openStream(entry) {
 async function gateway(entry, path, body, signal) {
   const ip = entry.ip;
   if (!ip) throw Error("Desktop unavailable");
-  const timeout = AbortSignal.timeout(path === "events" ? 195000 : 6500);
+  const timeout = AbortSignal.timeout(
+    { events: 25000, tasks: 130000, handoff: 21000 }[path] ?? 6500,
+  );
   const response = await fetch("http://" + ip + ":" + port + "/" + path, {
     method: body ? "POST" : "GET",
     headers: {
@@ -173,11 +174,15 @@ export function desktopPool(
   const desired = new Map();
   const switchedOff = new Set();
   let running;
+  function revoke(entry, reason) {
+    const old = entry.turn;
+    entry.turn = new AbortController();
+    entry.agent = undefined;
+    entry.aiError = undefined;
+    old.abort(reason);
+  }
   function expire(entry) {
-    if (entry.ip) {
-      entry.turn.abort();
-      entry.turn = new AbortController();
-    }
+    revoke(entry, "lost");
     entry.ip = null;
     for (const client of entry.clients) client.close(1000, "Desktop stopped");
     entry.clients.clear();
@@ -198,24 +203,64 @@ export function desktopPool(
       return true;
     return now() - entry.seen >= idleMs;
   }
+  // A lease is tied to a single pod, network endpoint and gateway revision.
+  // Invalidating it also cancels requests already in flight.
+  function lease(entry, revision) {
+    const { signal } = entry.turn;
+    async function send(path, body, session) {
+      const cancel = AbortSignal.any([signal, session]);
+      cancel.throwIfAborted();
+      const result = await request(entry, path, { ...body, revision }, cancel);
+      cancel.throwIfAborted();
+      if (path === "events" && result.tool) {
+        const current = await request(entry, "freefall", undefined, cancel);
+        cancel.throwIfAborted();
+        if (!current.enabled || current.revision !== revision) {
+          revoke(entry, "changed");
+          throw Error("Desktop changed");
+        }
+      }
+      return result;
+    }
+    return {
+      signal,
+      revision,
+      decide: (event, session) => send("events", event, session),
+      execute: (work, session) => send("tasks", work, session),
+    };
+  }
   async function refresh(entry) {
-    if (!entry.ip || entry.state === "ready") return;
-    const { ip, activate } = entry;
+    const { signal } = entry.turn;
     try {
-      const { display } = activate
-        ? await request(entry, "display", {})
-        : await request(entry, "freefall");
-      if (ip === entry.ip && activate === entry.activate) {
-        entry.state = ["starting", "ready", "stopped", "error"].includes(
-          display,
-        )
+      if (entry.state !== "ready") {
+        const { display } = await request(entry, "display", {}, signal);
+        if (signal.aborted) return;
+        entry.state = ["starting", "ready", "error"].includes(display)
           ? display
           : "checking";
-        if (display === "ready" || display === "starting")
-          entry.activate = true;
       }
+      if (!entry.meet || entry.state !== "ready") return;
+      const status = await request(entry, "freefall", undefined, signal);
+      if (signal.aborted) return;
+      const { enabled, configured, revision } = status;
+      if (!enabled || !configured || !Number.isSafeInteger(revision)) {
+        if (entry.agent) revoke(entry, "changed");
+        entry.aiError = enabled === false ? "off" : "unconfigured";
+        return;
+      }
+      if (entry.agent?.revision === revision) return;
+      if (entry.agent) revoke(entry, "changed");
+      entry.aiError = undefined;
+      const current = entry.turn.signal;
+      const result = await request(entry, "handoff", { revision }, current);
+      if (current.aborted) return;
+      if (result.ready === true) entry.agent = lease(entry, revision);
+      else entry.aiError = result.status || "error";
     } catch {
-      if (ip === entry.ip) entry.state = "checking";
+      if (signal.aborted) return;
+      if (entry.agent) revoke(entry, "lost");
+      if (entry.state === "ready") entry.aiError = "error";
+      else entry.state = "checking";
     }
   }
   async function sync() {
@@ -259,21 +304,27 @@ export function desktopPool(
         (c) => c.type === "Ready" && c.status === "True",
       );
       const ip = pod.status?.podIP;
-      if (entry.ip && entry.ip !== ip) {
+      const next = ready && isIPv4(ip) ? ip : null;
+      if (entry.ip && entry.ip !== next) {
         expire(entry);
         entry.state = "starting";
       }
-      entry.ip = ready && isIPv4(ip) ? ip : null;
-      if (!entry.ip) expire(entry);
-      if (entry.ip) checks.push(refresh(entry));
-      else
+      entry.ip = next;
+      if (entry.ip) {
+        entry.connected = true;
+        checks.push(refresh(entry));
+      } else
         entry.state =
           pod.status?.containerStatuses?.[0]?.state?.waiting?.reason ||
           "starting";
     }
     for (const [id, entry] of desired) {
       if (existing.has(id)) continue;
-      expire(entry);
+      if (entry.connected) {
+        expire(entry);
+        desired.delete(id);
+        continue;
+      }
       entry.state = "starting";
       const pod = desktopPod(id, image, entry.key);
       if (switchedOff.has(id))
@@ -299,6 +350,7 @@ export function desktopPool(
           // An existing authenticated socket is already connected to its pod.
           // Block new connections until the next successful readiness check.
           for (const entry of desired.values()) {
+            revoke(entry, "lost");
             entry.ip = null;
             entry.state = "checking";
           }
@@ -308,37 +360,30 @@ export function desktopPool(
         });
     return running;
   }
-  function provision(id, meet, activate) {
+  function start(id, meet) {
     if (!desired.has(id)) {
       desired.set(id, {
         meet,
-        activate,
         turn: new AbortController(),
         inCall: false,
         key: crypto.randomUUID(),
         setFreefall(enabled) {
           if (desired.get(id) !== this) return;
           if (enabled === !switchedOff.has(id)) return;
-          this.turn.abort();
-          this.turn = new AbortController();
           if (enabled) switchedOff.delete(id);
           else switchedOff.add(id);
+          revoke(this, "changed");
         },
         clients: new Set(),
         seen: now(),
         state: "starting",
       });
     }
-    if (activate) {
-      const entry = desired.get(id);
-      entry.activate = true;
-      if (entry.state === "stopped") entry.state = "starting";
-    }
     return reconcile();
   }
   return {
     reconcile,
-    start: (id, meet) => provision(id, meet, true),
+    start,
     stop(id) {
       switchedOff.delete(id);
       const entry = desired.get(id);
@@ -351,53 +396,9 @@ export function desktopPool(
       if (entry) entry.seen = now();
     },
     freefallEnabled: (id) => !switchedOff.has(id),
-    async forward(id, source, text, signal) {
-      signal.throwIfAborted();
-      if (switchedOff.has(id)) return {};
-      if (!desired.has(id)) {
-        if (connection(id)?.otherParticipants === false) return {};
-        void provision(id, true, false);
-      }
-      const entry = desired.get(id);
-      const { turn } = entry;
-      const deadline = now() + 90000;
-      while (!entry.ip && desired.get(id) === entry && now() < deadline) {
-        signal.throwIfAborted();
-        await Bun.sleep(350);
-      }
-      const ip = entry.ip;
-      const valid = () =>
-        ip &&
-        entry.ip === ip &&
-        desired.get(id) === entry &&
-        turn === entry.turn &&
-        !switchedOff.has(id) &&
-        !signal.aborted;
-      if (!ip) throw Error("Desktop changed");
-      if (!valid()) return {};
-      const { enabled, revision } = await request(
-        entry,
-        "freefall",
-        undefined,
-        signal,
-      );
-      if (!valid() || enabled !== true || !Number.isSafeInteger(revision))
-        return {};
-      const result = await request(
-        entry,
-        "events",
-        { source, text, revision },
-        signal,
-      );
-      if (!valid()) return {};
-      if (result.tool && Object.keys(result).length === 1) {
-        const current = await request(entry, "freefall", undefined, signal);
-        if (!valid() || !current.enabled || current.revision !== revision)
-          return {};
-        return { tool: result.tool, cancel: turn.signal };
-      }
-      return result;
-    },
+    turn: (id) => desired.get(id)?.turn.signal,
+    agent: (id) => desired.get(id)?.agent,
+    agentError: (id) => desired.get(id)?.aiError,
     upgrade(id, req, server, valid) {
       const entry = desired.get(id);
       if (!available(entry) || !valid())
@@ -428,8 +429,7 @@ export function desktopPool(
       return close;
     },
     state(id) {
-      const entry = desired.get(id);
-      return entry?.activate ? entry.state : "stopped";
+      return desired.get(id)?.state ?? "stopped";
     },
   };
 }

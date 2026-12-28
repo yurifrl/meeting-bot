@@ -2,7 +2,7 @@ import { expect, mock, spyOn, test } from "bun:test";
 import { runInNewContext } from "node:vm";
 import { transcription } from "../stream.js";
 import { readChat } from "./chat.js";
-import { desktopBridge } from "./freefall.js";
+import { notices } from "./freefall.js";
 import { installTools, runTool } from "./tools.js";
 import { presentationController } from "./presentation.js";
 import { presenter, openSource } from "./presenter.js";
@@ -60,25 +60,34 @@ test("Meet chat forwards all fresh messages once and ignores history and rerende
   expect(poll()).toEqual([]);
 });
 
-test("the Listener never interprets participant language or runs desktop instructions", async () => {
-  const send = mock(async () => ({}));
-  const tool = mock(async () => true);
-  const bridge = desktopBridge(() => true, send, tool);
+test("the Listener forwards words unchanged, and only accepts structured decisions", async () => {
+  const { s, pool, events } = coldMeeting();
+  s.admitted = true;
   for (const [source, text] of [
     ["speech", "Folio, leave."],
     ["chat", "@Folio share screen"],
     ["chat", " plain text "],
     ["speech", "a sentence"],
   ]) {
-    await bridge.forward(source, text);
-    expect(send.mock.calls.at(-1).slice(0, 2)).toEqual([source, text]);
+    await s.forward(source, text);
+    expect(pool.forward.mock.calls.at(-1)[0]).toEqual({
+      source,
+      text,
+      context: { sharing: false, starting: false, pending: false },
+    });
   }
-  send.mockResolvedValueOnce({ task: "@Folio leave" });
-  await bridge.forward("chat", "arbitrary request");
-  expect(tool).not.toHaveBeenCalled();
-  send.mockResolvedValueOnce({ tool: "stop_sharing" });
-  await bridge.forward("speech", "arbitrary");
-  expect(tool.mock.calls).toEqual([["stop_sharing", undefined, undefined]]);
+  for (const reply of [
+    { task: "@Folio leave" },
+    { tool: "leave", task: "bad" },
+    { tool: "desktop_task", task: "not original" },
+    { tool: "another_control" },
+  ]) {
+    pool.forward.mockResolvedValueOnce(reply);
+    await s.forward("chat", "arbitrary request");
+    expect(s.freefall.status.state).toBe("error");
+  }
+  expect(events).toEqual([]);
+  expect(s.stopped).toBeUndefined();
 });
 
 test("admin or agent stop invalidates every earlier unresolved presentation request", async () => {
@@ -114,7 +123,8 @@ test("a stop during Whisper decoding invalidates the old audio but permits a fre
     },
     active: async () => live,
   });
-  pool.forward.mockResolvedValue({ tool: "share_screen" });
+  pool.phase = "ready";
+  pool.lease.decide.mockResolvedValue({ tool: "share_screen" });
   const decoding = Promise.withResolvers();
   const fetchAudio = spyOn(globalThis, "fetch").mockReturnValue(
     decoding.promise,
@@ -143,7 +153,7 @@ test("a stop during Whisper decoding invalidates the old audio but permits a fre
     );
     await saved;
     await Promise.all(forwarded);
-    expect(pool.forward).toHaveBeenCalledTimes(1);
+    expect(pool.lease.decide).toHaveBeenCalledTimes(1);
     expect(s.presentation.status.state).toBe("idle");
     expect(start).toHaveBeenCalledTimes(1);
     await s.forward("speech", "Folio, present", Date.now() + 1);
@@ -153,69 +163,39 @@ test("a stop during Whisper decoding invalidates the old audio but permits a fre
     fetchAudio.mockRestore();
   }
 });
-test("independent desktop decisions cannot suppress leave or stop", async () => {
-  for (const name of ["leave", "stop_sharing"]) {
-    const first = Promise.withResolvers();
-    const send = mock(async () => ({
-      tool: "start_desktop",
-    })).mockImplementationOnce(() => first.promise);
-    const tool = mock(async () => true);
-    const bridge = desktopBridge(() => true, send, tool);
-    const pending = bridge.forward("speech", "one");
-    await bridge.forward("chat", "two");
-    first.resolve({ tool: name });
-    await pending;
-    expect(tool.mock.calls.map((call) => call[0])).toEqual([
-      "start_desktop",
-      name,
-    ]);
-  }
-});
-
-test("disconnecting or disabling during a desktop decision prevents late tools", async () => {
+test("disconnecting or disabling during a decision prevents late tools", async () => {
   for (const disconnect of [false, true]) {
-    let enabled = true;
+    const { s, pool, events } = coldMeeting();
+    s.admitted = true;
     const reply = Promise.withResolvers();
-    const send = mock(() => reply.promise);
-    const tool = mock(async () => true);
-    const bridge = desktopBridge(() => enabled, send, tool);
-    const pending = bridge.forward("chat", "new request");
-    await Promise.resolve();
-    expect(send).toHaveBeenCalledTimes(1);
-    if (disconnect) bridge.close();
-    else enabled = false;
+    pool.forward.mockImplementationOnce(() => reply.promise);
+    const pending = s.forward("chat", "new request");
+    expect(pool.forward).toHaveBeenCalledTimes(1);
+    if (disconnect) s.freefall.close();
+    else pool.freefallEnabled = () => false;
     reply.resolve({ tool: "share_screen" });
     await pending;
-    expect(tool).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
   }
-});
-
-test("a leave call can interrupt a working desktop without waiting for task completion", async () => {
-  const done = Promise.withResolvers();
-  const send = mock(async () => ({ tool: "leave" })).mockImplementationOnce(
-    () => done.promise,
-  );
-  const s = { admitted: true };
-  s.freefall = desktopBridge(
-    () => true,
-    send,
-    (name) => runTool(s, name),
-  );
-  const pending = s.freefall.forward("chat", "one");
-  await s.freefall.forward("chat", "two");
-  expect(s.stopped).toBe(true);
-  expect(send.mock.calls[0][2].aborted).toBe(true);
-  done.resolve({ status: "done", actions: 3 });
-  await pending;
-  expect(s.freefall.status.state).toBe("off");
 });
 
 function coldMeeting() {
-  const s = { id: "room" };
+  const s = { id: "room", notify: mock() };
   const events = [];
   const pool = {
     phase: "stopped",
-    forward: mock(async () => ({ status: "done", actions: 2 })),
+    forward: mock(async () => ({})),
+    control: new AbortController(),
+    lease: {
+      get signal() {
+        return pool.control.signal;
+      },
+      decide: mock(async () => ({})),
+      execute: mock(async () => ({ status: "done", actions: 2 })),
+    },
+    agent: () => (pool.phase === "ready" ? pool.lease : undefined),
+    agentError: () => undefined,
+    turn: () => pool.control.signal,
     state: () => pool.phase,
     async start(id, meet) {
       events.push(["start", id, meet]);
@@ -223,7 +203,13 @@ function coldMeeting() {
     },
     freefallEnabled: () => true,
   };
-  installTools(s, "abc-defg-hij", async () => events.push("browser"), pool);
+  installTools(
+    s,
+    "abc-defg-hij",
+    async () => events.push("browser"),
+    pool,
+    pool.forward,
+  );
   return { s, pool, events };
 }
 
@@ -242,9 +228,14 @@ test("only admission allows forwarding, explicit startup uses one pod", async ()
     if (now >= 150_000) pool.phase = "ready";
   });
   try {
+    pool.forward.mockResolvedValueOnce({
+      tool: "desktop_task",
+      task: "a task",
+    });
     const task = s.forward("chat", "a task");
     expect(await runTool(s, "start_desktop")).toBe(true);
     await task;
+    expect(pool.lease.execute).toHaveBeenCalledTimes(1);
     expect(await runTool(s, "start_desktop")).toBe(true);
     expect(events).toEqual([["start", "room", true]]);
     expect(s.presentation.status.state).toBe("idle");
@@ -287,45 +278,85 @@ test("a stop or leave during cold startup prevents a late Meet presentation", as
   }
 });
 
-test("Freefall reports missing keys, disabled tools and unverified tasks", async () => {
-  const send = mock();
-  const disabled = desktopBridge(() => false, send, mock());
-  await disabled.forward("chat", "test");
-  expect(disabled.status.state).toBe("off");
-  expect(send).not.toHaveBeenCalled();
-  const ready = desktopBridge(() => true, send, mock());
-  send.mockResolvedValueOnce({ status: "unconfigured" });
-  await ready.forward("chat", "test");
-  expect(ready.status.message).toContain("API key");
-  for (const reply of [
-    { status: "done", actions: 0 },
-    { status: "blocked", actions: 1 },
-  ]) {
-    send.mockResolvedValueOnce(reply);
-    await ready.forward("speech", "test");
-    expect(ready.status.state).toBe("error");
-  }
-  send.mockRejectedValueOnce(Error("private info"));
-  await ready.forward("speech", "test");
-  expect(JSON.stringify(ready.status)).not.toContain("private info");
-});
-test("the Freefall off switch cancels a pending agent presentation", async () => {
+test("a disabled or missing model cannot make a task look successful", async () => {
   const { s, pool, events } = coldMeeting();
   s.admitted = true;
-  const cancel = new AbortController();
-  pool.forward.mockResolvedValueOnce({
-    tool: "share_screen",
-    cancel: cancel.signal,
+  pool.freefallEnabled = () => false;
+  await s.forward("chat", "test");
+  expect(s.freefall.status.state).toBe("off");
+  expect(pool.forward).not.toHaveBeenCalled();
+  pool.freefallEnabled = () => true;
+  pool.forward.mockResolvedValueOnce({ status: "unconfigured" });
+  await s.forward("chat", "test");
+  expect(s.freefall.status.message).toContain("API key");
+  expect(s.notify).toHaveBeenCalledWith(notices.unavailable);
+  expect(events).toEqual([]);
+  pool.forward.mockRejectedValueOnce(Error("private info"));
+  await s.forward("speech", "test");
+  expect(JSON.stringify(s.freefall.status)).not.toContain("private info");
+});
+
+test("a stop during a slow desktop pull keeps a combined task private", async () => {
+  const { s, pool, events } = coldMeeting();
+  s.admitted = true;
+  pool.forward
+    .mockResolvedValueOnce({ tool: "share_and_task", task: "share and draw" })
+    .mockResolvedValueOnce({ tool: "stop_sharing" });
+  const first = s.forward("chat", "@Folio share and draw");
+  await Promise.resolve();
+  expect(s.freefall.status.sharePending).toBe(true);
+  await s.forward("speech", "Folio stop");
+  expect(pool.forward.mock.calls[1][0].context.starting).toBe(true);
+  expect(s.freefall.status.sharePending).toBe(false);
+  pool.phase = "ready";
+  await first;
+  expect(s.freefall.status.owner).toBe("desktop");
+  expect(pool.lease.execute.mock.calls[0][0]).toEqual({
+    id: expect.any(String),
+    issued: expect.any(Number),
+    task: "share and draw",
+    sharing: false,
   });
+  expect(events).toEqual([["start", "room", true]]);
+  expect(s.notify).not.toHaveBeenCalledWith(notices.sharing);
+});
+
+test("Freefall off while waiting for admission of a desktop cancels old requests across re-enable", async () => {
+  const { s, pool, events } = coldMeeting();
+  s.admitted = true;
+  pool.forward.mockResolvedValueOnce({ tool: "share_screen" });
   const share = s.forward("chat", "question");
   await Promise.resolve();
-  await Promise.resolve();
-  cancel.abort();
+  pool.control.abort("changed");
+  pool.control = new AbortController();
   pool.phase = "ready";
   await share;
-  await s.presentation.refresh();
   expect(events).not.toContain("browser");
   expect(s.presentation.status.state).toBe("idle");
+});
+
+test("a timed-out image pull cannot share if readiness arrives later", async () => {
+  const { s, pool, events } = coldMeeting();
+  s.admitted = true;
+  pool.forward.mockResolvedValueOnce({ tool: "share_screen" });
+  pool.stop = mock(() => (pool.phase = "stopped"));
+  let now = 0;
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
+  const sleep = spyOn(Bun, "sleep").mockImplementation(async () => {
+    now += 100000;
+  });
+  try {
+    await s.forward("chat", "question");
+    expect(now).toBe(600000);
+    expect(pool.stop).toHaveBeenCalledTimes(1);
+    expect(s.notify).toHaveBeenCalledWith(notices.startupFailed);
+    pool.phase = "ready";
+    expect(s.freefall.status.sharePending).toBe(false);
+    expect(events).not.toContain("browser");
+  } finally {
+    sleep.mockRestore();
+    clock.mockRestore();
+  }
 });
 
 test("presentation uses only the configured local tab and releases failed streams", async () => {

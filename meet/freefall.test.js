@@ -1,0 +1,270 @@
+import { expect, mock, spyOn, test } from "bun:test";
+import { desktopBridge, meetingAI, notices } from "./freefall.js";
+import { presentationController } from "./presentation.js";
+import { runTool } from "./tools.js";
+
+const request = { tool: "share_and_task", task: "present and draw a map" };
+const words = "@Folio " + request.task;
+const context = { sharing: false, starting: false, pending: false };
+
+function setup() {
+  let current;
+  let control = new AbortController();
+  const session = { admitted: true };
+  const notify = mock();
+  const meeting = mock(async () => ({}));
+  const boot = Promise.withResolvers();
+  const start = mock(() => boot.promise);
+  const driver = {
+    live: false,
+    start: mock(async () => {
+      driver.live = true;
+    }),
+    stop: mock(async () => {
+      driver.live = false;
+    }),
+    active: mock(async () => driver.live),
+  };
+  session.presentation = presentationController(driver);
+  const bridge = (session.freefall = desktopBridge({
+    enabled: () => true,
+    meeting,
+    desktop: () => current,
+    turn: () => control.signal,
+    start,
+    callTool: (name, signal, issued) => runTool(session, name, signal, issued),
+    sharing: () => session.presentation.status.state === "sharing",
+    canShare: (issued) => session.presentation.canShare(issued),
+    presentation: () => session.presentation.settled(),
+    notify,
+  }));
+  return {
+    session,
+    bridge,
+    notify,
+    meeting,
+    start,
+    driver,
+    ready() {
+      current = {
+        signal: control.signal,
+        decide: mock(async () => ({})),
+        execute: mock(async () => ({ status: "done", actions: 2 })),
+      };
+      boot.resolve(current);
+      return current;
+    },
+    revoke(reason) {
+      current = undefined;
+      control.abort(reason);
+      control = new AbortController();
+    },
+  };
+}
+
+test("cold handoff keeps the request ID and capture time and confirms video before GUI input", async () => {
+  const { bridge, meeting, ready, driver, start, notify } = setup();
+  expect(bridge.status.owner).toBe("meeting");
+  meeting.mockResolvedValueOnce(request);
+  const id = crypto.randomUUID();
+  const first = bridge.forward("chat", words, 100, id);
+  await bridge.forward("chat", words, 100, id);
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(bridge.status.sharePending).toBe(true);
+  expect(bridge.status.owner).toBe("meeting");
+  const agent = ready();
+  agent.decide.mockResolvedValueOnce(request);
+  agent.execute.mockImplementationOnce(async (work) => {
+    expect(driver.live).toBe(true);
+    expect(work).toEqual({
+      id,
+      issued: 100,
+      task: request.task,
+      sharing: true,
+    });
+    return { status: "done", actions: 1 };
+  });
+  await first;
+  expect(bridge.status.owner).toBe("desktop");
+  expect(bridge.status.sharePending).toBe(false);
+  expect(agent.decide.mock.calls[0][0]).toEqual({
+    source: "chat",
+    text: words,
+    context,
+  });
+  expect(agent.execute).toHaveBeenCalledTimes(1);
+  expect(driver.start).toHaveBeenCalledTimes(1);
+  expect(notify.mock.calls.map((c) => c[0])).toEqual([
+    notices.starting,
+    notices.ready,
+    notices.sharing,
+    notices.done,
+  ]);
+  agent.decide.mockResolvedValueOnce({ tool: "stop_sharing" });
+  await bridge.forward("speech", "Folio stop");
+  expect(driver.live).toBe(false);
+  expect(agent.decide.mock.calls[1][0].context.sharing).toBe(true);
+  expect(meeting).toHaveBeenCalledTimes(1);
+  expect(bridge.status.owner).toBe("desktop");
+});
+
+test("a different response from Freefall cannot grant new permissions on handoff", async () => {
+  const { bridge, meeting, ready, driver, notify, session } = setup();
+  meeting.mockResolvedValueOnce(request);
+  const first = bridge.forward("chat", words);
+  await Promise.resolve();
+  const agent = ready();
+  agent.decide.mockResolvedValueOnce({ tool: "leave" });
+  await first;
+  expect(session.stopped).toBeUndefined();
+  expect(driver.start).not.toHaveBeenCalled();
+  expect(agent.execute).not.toHaveBeenCalled();
+  expect(notify).toHaveBeenCalledWith(notices.shareFailed);
+});
+
+test("corrections and cancellations during startup supersede only the pending request", async () => {
+  for (const tool of ["cancel_pending", "replace_pending"]) {
+    const { bridge, meeting, ready, start, driver } = setup();
+    meeting
+      .mockResolvedValueOnce(request)
+      .mockResolvedValueOnce(
+        tool === "cancel_pending"
+          ? { tool }
+          : { tool, task: "draw a tree instead" },
+      );
+    const first = bridge.forward("chat", words);
+    await Promise.resolve();
+    const correction = bridge.forward("speech", "Folio draw a tree instead");
+    expect(meeting.mock.calls[1][0].context.pending).toBe(true);
+    const agent = ready();
+    await Promise.all([first, correction]);
+    expect(bridge.status.owner).toBe("desktop");
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(driver.start).not.toHaveBeenCalled();
+    expect(agent.execute.mock.calls.map((c) => c[0].task)).toEqual(
+      tool === "cancel_pending" ? [] : ["draw a tree instead"],
+    );
+  }
+});
+
+test("the meeting classifier cannot act across an admin off/on switch", async () => {
+  const { bridge, meeting, revoke, session } = setup();
+  const held = Promise.withResolvers();
+  meeting.mockImplementationOnce(() => held.promise);
+  const late = bridge.forward("chat", "first");
+  revoke("changed");
+  held.resolve({ tool: "leave" });
+  await late;
+  expect(session.stopped).toBeUndefined();
+  expect(bridge.status.owner).toBe("meeting");
+});
+
+test("a failed stop never lets queued work proceed as if private", async () => {
+  const { bridge, driver, ready, session, notify } = setup();
+  const agent = ready();
+  expect(bridge.status.owner).toBe("desktop");
+  expect(await runTool(session, "share_screen")).toBe(true);
+  const held = Promise.withResolvers();
+  agent.decide.mockImplementationOnce(() => held.promise);
+  const first = bridge.forward("chat", words);
+  driver.stop.mockRejectedValueOnce(Error("blocked"));
+  expect(await runTool(session, "stop_sharing")).toBe(false);
+  held.resolve(request);
+  await first;
+  expect(driver.live).toBe(true);
+  expect(agent.execute).not.toHaveBeenCalled();
+  expect(notify).toHaveBeenCalledWith(notices.taskFailed);
+});
+
+test("a slow GUI task never delays a stop or leave and cannot report success after leave", async () => {
+  const { bridge, ready, driver, session, notify } = setup();
+  const agent = ready();
+  const running = Promise.withResolvers();
+  const done = Promise.withResolvers();
+  agent.execute.mockImplementationOnce((work, signal) => {
+    running.resolve(signal);
+    return done.promise;
+  });
+  agent.decide
+    .mockResolvedValueOnce(request)
+    .mockResolvedValueOnce({ tool: "stop_sharing" })
+    .mockResolvedValueOnce({ tool: "leave" });
+  const pending = bridge.forward("chat", words);
+  const signal = await running.promise;
+  expect(driver.live).toBe(true);
+  await bridge.forward("speech", "Folio, stop");
+  expect(driver.live).toBe(false);
+  await bridge.forward("chat", "@Folio leave");
+  expect(signal.aborted).toBe(true);
+  expect(session.stopped).toBe(true);
+  done.resolve({ status: "done", actions: 1 });
+  await pending;
+  expect(notify).not.toHaveBeenCalledWith(notices.done);
+  expect(bridge.status.owner).toBe("none");
+});
+
+test("a lost desktop returns control, stops the stream and never repeats an uncertain action", async () => {
+  const { bridge, ready, driver, revoke, notify, meeting } = setup();
+  const agent = ready();
+  const running = Promise.withResolvers();
+  const done = Promise.withResolvers();
+  agent.decide.mockResolvedValueOnce(request);
+  agent.execute.mockImplementationOnce(() => {
+    running.resolve();
+    return done.promise;
+  });
+  const first = bridge.forward("chat", words, 111, "same");
+  await running.promise;
+  revoke("lost");
+  expect(bridge.status.owner).toBe("meeting");
+  await bridge.forward("chat", words, 111, "same");
+  await bridge.forward("speech", "a new event");
+  expect(meeting).toHaveBeenCalledTimes(1);
+  expect(driver.live).toBe(false);
+  done.resolve({ status: "done", actions: 1 });
+  await first;
+  expect(agent.execute).toHaveBeenCalledTimes(1);
+  expect(notify).toHaveBeenCalledWith(notices.lost);
+  expect(notify).not.toHaveBeenCalledWith(notices.done);
+});
+
+test("only confirmed GUI actions produce a completion notice", async () => {
+  const { bridge, ready, notify } = setup();
+  const agent = ready();
+  agent.decide.mockResolvedValue({ tool: "desktop_task", task: "draw" });
+  for (const result of [
+    { status: "done", actions: 0 },
+    { status: "blocked", actions: 1 },
+    { status: "busy", actions: 0 },
+  ]) {
+    agent.execute.mockResolvedValueOnce(result);
+    await bridge.forward("speech", "Folio, draw");
+  }
+  expect(notify.mock.calls.map((c) => c[0])).toEqual([
+    notices.taskFailed,
+    notices.taskFailed,
+    notices.busy,
+  ]);
+});
+
+test("the meeting AI receives no meeting credentials, identifiers or transcript history", async () => {
+  const prior = process.env.FOLIO_MEETING_AI;
+  process.env.FOLIO_MEETING_AI =
+    "http://folio-meeting-ai.folio-desktops.svc:8080";
+  const send = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({}));
+  try {
+    const event = { source: "chat", text: words, context };
+    await meetingAI(event, new AbortController().signal);
+    const [url, options] = send.mock.calls[0];
+    expect(String(url)).toBe(
+      "http://folio-meeting-ai.folio-desktops.svc:8080/events",
+    );
+    expect(options.headers).toEqual({ "Content-Type": "application/json" });
+    expect(options.redirect).toBe("error");
+    expect(JSON.parse(options.body)).toEqual(event);
+  } finally {
+    send.mockRestore();
+    if (prior === undefined) delete process.env.FOLIO_MEETING_AI;
+    else process.env.FOLIO_MEETING_AI = prior;
+  }
+});

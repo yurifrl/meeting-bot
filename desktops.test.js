@@ -454,114 +454,178 @@ test("readiness and admin access fail closed on API loss", async () => {
   expect(pool.upgrade(id, {}, {}, () => true).status).toBe(403);
 });
 
-test("new events reach a private dormant pod without starting a GUI", async () => {
-  const { pool, pods } = setup(async (_, path) =>
-    path === "freefall"
-      ? { display: "stopped", revision: 1, enabled: true }
-      : {},
-  );
-  const signal = new AbortController().signal;
-  const request = pool.forward(
-    id,
-    "speech",
-    "please keep this literal",
-    signal,
-  );
-  await pool.reconcile();
-  const pod = pods.get("folio-" + id);
-  expect(pods.size).toBe(1);
+const readyPod = {
+  podIP: "10.244.0.21",
+  conditions: [{ type: "Ready", status: "True" }],
+};
+const configured = {
+  enabled: true,
+  configured: true,
+  display: "ready",
+  revision: 3,
+};
+async function provisioned(request) {
+  const env = setup(request);
+  await env.pool.start(id, true);
+  const pod = env.pods.get("folio-" + id);
+  pod.status = readyPod;
+  return { ...env, pod };
+}
+
+test("no desktop is created by inspecting AI availability", async () => {
+  const { pool, creates } = setup();
+  expect(pool.agent(id)).toBeUndefined();
   expect(pool.state(id)).toBe("stopped");
-  pod.status = {
-    podIP: "10.244.0.21",
-    conditions: [{ type: "Ready", status: "True" }],
-  };
   await pool.reconcile();
-  expect(await request).toEqual({});
+  expect(creates()).toBe(0);
 });
 
-test("authenticated gateway gets only raw text, source, and current revision", async () => {
-  const { pool, pods } = setup(null);
-  const fetcher = spyOn(globalThis, "fetch").mockImplementation(
-    async (url, options) =>
-      Response.json(
-        options.method === "GET"
-          ? { enabled: true, display: "stopped", revision: 3 }
-          : { status: "done", actions: 3 },
-      ),
+test("manual display can run without AI, and only an acknowledged handoff permits execution", async () => {
+  let display = "starting";
+  let configuredKey = false;
+  let ready = false;
+  const handoff = mock(async () =>
+    ready ? { ready: true } : { status: "error" },
   );
+  const { pool } = await provisioned(async (_, path, body) => {
+    if (path === "handoff") return handoff(body);
+    return { ...configured, display, configured: configuredKey };
+  });
+  await pool.reconcile();
+  expect(pool.agent(id)).toBeUndefined();
+  display = "ready";
+  await pool.reconcile();
+  expect(pool.state(id)).toBe("ready");
+  expect(pool.agentError(id)).toBe("unconfigured");
+  expect(handoff).not.toHaveBeenCalled();
+  configuredKey = true;
+  await pool.reconcile();
+  expect(pool.agent(id)).toBeUndefined();
+  expect(pool.agentError(id)).toBe("error");
+  ready = true;
+  await pool.reconcile();
+  const agent = pool.agent(id);
+  expect(agent.revision).toBe(3);
+  await pool.reconcile();
+  expect(pool.agent(id)).toBe(agent);
+  expect(handoff.mock.calls).toEqual([[{ revision: 3 }], [{ revision: 3 }]]);
+});
+
+test("authenticated gateway binds decisions and work to the current desktop revision", async () => {
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+    if (url.endsWith("/handoff")) return Response.json({ ready: true });
+    if (url.endsWith("/events"))
+      return Response.json({ tool: "desktop_task", task: "all words" });
+    if (url.endsWith("/tasks"))
+      return Response.json({ status: "done", actions: 3 });
+    return Response.json(configured);
+  });
   try {
-    const event = pool.forward(
-      id,
-      "chat",
-      "@Folio all words",
-      new AbortController().signal,
-    );
+    const { pool, pod } = await provisioned(null);
     await pool.reconcile();
-    const pod = pods.get("folio-" + id);
-    pod.status = {
-      podIP: "10.244.0.21",
-      conditions: [{ type: "Ready", status: "True" }],
-    };
-    await pool.reconcile();
-    expect(await event).toEqual({ status: "done", actions: 3 });
-    const [url, options] = fetcher.mock.calls.at(-1);
-    expect(url).toBe("http://10.244.0.21:8080/events");
-    expect(options.redirect).toBe("error");
-    expect(options.headers.Authorization).toBe(
-      "Bearer " + pod.spec.containers[0].env[0].value,
-    );
-    expect(JSON.parse(options.body)).toEqual({
+    const lease = pool.agent(id);
+    const signal = new AbortController().signal;
+    const event = {
       source: "chat",
       text: "@Folio all words",
-      revision: 3,
+      context: { sharing: false, starting: false },
+    };
+    const task = {
+      id: crypto.randomUUID(),
+      task: "all words",
+      issued: 5,
+      sharing: false,
+    };
+    expect(await lease.decide(event, signal)).toEqual({
+      tool: "desktop_task",
+      task: "all words",
     });
+    expect(await lease.execute(task, signal)).toEqual({
+      status: "done",
+      actions: 3,
+    });
+    const calls = fetcher.mock.calls.map(([url, options]) => {
+      expect(options.redirect).toBe("error");
+      expect(options.headers.Authorization).toBe(
+        "Bearer " + pod.spec.containers[0].env[0].value,
+      );
+      expect(url).toStartWith("http://10.244.0.21:8080/");
+      return [new URL(url).pathname, options.body && JSON.parse(options.body)];
+    });
+    expect(calls).toEqual([
+      ["/display", {}],
+      ["/freefall", undefined],
+      ["/handoff", { revision: 3 }],
+      ["/events", { ...event, revision: 3 }],
+      ["/freefall", undefined],
+      ["/tasks", { ...task, revision: 3 }],
+    ]);
   } finally {
     fetcher.mockRestore();
   }
 });
 
-test("off then on invalidates delayed and in-flight tool calls", async () => {
-  const event = Promise.withResolvers();
-  const request = mock(async (_, path) =>
-    path === "events"
-      ? event.promise
-      : { enabled: true, display: "ready", revision: 3 },
-  );
-  const { pool, pods } = setup(request);
-  await pool.start(id, true);
-  const pod = pods.get("folio-" + id);
-  pod.status = {
-    podIP: "10.244.0.21",
-    conditions: [{ type: "Ready", status: "True" }],
-  };
-  await pool.reconcile();
-  let client;
-  pool.upgrade(
-    id,
-    {},
-    {
-      upgrade(_, c) {
-        client = c;
-        return true;
-      },
-    },
-    () => true,
-  );
-  const prior = pool.forward(id, "chat", "a", new AbortController().signal);
-  await Promise.resolve();
-  client.data.entry.setFreefall(false);
-  client.data.entry.setFreefall(true);
-  event.resolve({ tool: "share_screen" });
-  expect(await prior).toEqual({});
-  const { cancel } = await pool.forward(
-    id,
-    "chat",
-    "b",
-    new AbortController().signal,
-  );
-  expect(cancel.aborted).toBe(false);
-  client.data.entry.setFreefall(false);
-  expect(cancel.aborted).toBe(true);
+test("off, manual revision changes and pod loss invalidate outstanding decisions", async () => {
+  for (const change of ["switch", "revision", "unready", "removed"]) {
+    const event = Promise.withResolvers();
+    let revision = 3;
+    const { pool, pod, pods } = await provisioned(async (_, path) => {
+      if (path === "events") return event.promise;
+      if (path === "handoff") return { ready: true };
+      return { ...configured, revision };
+    });
+    await pool.reconcile();
+    const agent = pool.agent(id);
+    const prior = agent.decide(
+      { source: "chat", text: "a" },
+      new AbortController().signal,
+    );
+    if (change === "switch") {
+      let client;
+      pool.upgrade(
+        id,
+        {},
+        {
+          upgrade(_, c) {
+            client = c;
+            return true;
+          },
+        },
+        () => true,
+      );
+      client.data.entry.setFreefall(false);
+      client.data.entry.setFreefall(true);
+    }
+    if (change === "revision") revision++;
+    if (change === "unready") pod.status = {};
+    if (change === "removed") pods.clear();
+    if (change !== "revision") await pool.reconcile();
+    event.resolve({ tool: "share_screen" });
+    await expect(prior).rejects.toBeDefined();
+    expect(agent.signal.aborted).toBe(true);
+    await expect(
+      agent.execute({}, new AbortController().signal),
+    ).rejects.toBeDefined();
+    expect(pool.agent(id)).not.toBe(agent);
+    if (change === "removed") expect(pods.size).toBe(0);
+  }
+});
+
+test("a stopped desktop cannot accept a late handoff", async () => {
+  const handoff = Promise.withResolvers();
+  const waiting = Promise.withResolvers();
+  const { pool } = await provisioned(async (_, path) => {
+    if (path !== "handoff") return configured;
+    waiting.resolve();
+    return handoff.promise;
+  });
+  const check = pool.reconcile();
+  await waiting.promise;
+  const stopping = pool.stop(id);
+  handoff.resolve({ ready: true });
+  await Promise.all([check, stopping]);
+  expect(pool.agent(id)).toBeUndefined();
+  expect(pool.state(id)).toBe("stopped");
 });
 
 test("one rejected pod never invalidates another meeting's ready desktop", async () => {

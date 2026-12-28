@@ -1,8 +1,97 @@
 const url = "ws://127.0.0.1:8080/stream";
 const base = "http://127.0.0.1:8080";
-const headers = { Authorization: "Bearer " + process.env.FOLIO_DESKTOP_KEY };
-for (const path of ["/stream", "/freefall", "/events", "/display"]) {
-  const method = path === "/events" || path === "/display" ? "POST" : "GET";
+const meeting = process.argv[2] === "--meeting";
+const headers = meeting
+  ? {}
+  : { Authorization: "Bearer " + process.env.FOLIO_DESKTOP_KEY };
+
+// Exercise the exact image in an offline container without a desktop key,
+// provider credentials, a compositor or mounted runtime sockets.
+async function checkMeeting() {
+  const gateway = Bun.spawn(
+    [process.execPath, "/opt/folio/gateway.js", "--meeting"],
+    {
+      env: { PATH: process.env.PATH, HOME: process.env.HOME },
+      stdin: "ignore",
+    },
+  );
+  try {
+    const deadline = Date.now() + 10000;
+    let health;
+    while (!health && gateway.exitCode === null && Date.now() < deadline) {
+      await Bun.sleep(100);
+      health = await fetch(base + "/healthz").catch(() => null);
+    }
+    if (!health?.ok || !(await health.json()).ok)
+      throw Error("Meeting gateway unavailable");
+    for (const path of [
+      "/stream",
+      "/freefall",
+      "/display",
+      "/tasks",
+      "/handoff",
+    ]) {
+      const method =
+        path === "/stream" || path === "/freefall" ? "GET" : "POST";
+      if ((await fetch(base + path, { method })).status !== 404)
+        throw Error("Unexpected meeting route " + path);
+    }
+    const event = {
+      source: "speech",
+      text: "Meeting discussion",
+      context: { sharing: false, starting: true },
+    };
+    await post("/events", { ...event, revision: 0 }, 400);
+    await post(
+      "/events",
+      { ...event, context: { ...event.context, pending: 1 } },
+      400,
+    );
+    await post(
+      "/events",
+      { ...event, context: { ...event.context, unknown: true } },
+      400,
+    );
+    await post(
+      "/events",
+      { ...event, context: { ...event.context, sharing: 1 } },
+      400,
+    );
+    const ordinary = await post(
+      "/events",
+      {
+        ...event,
+        context: { ...event.context, pending: true },
+      },
+      200,
+    );
+    const addressed = await post(
+      "/events",
+      { ...event, source: "chat", text: "@Folio help me" },
+      200,
+    );
+    if (Object.keys(ordinary).length || addressed.status !== "unconfigured")
+      throw Error("Unexpected meeting decision");
+    console.log("Meeting classifier and desktop isolation verified");
+  } finally {
+    gateway.kill();
+    await gateway.exited;
+  }
+}
+
+if (meeting) {
+  await checkMeeting();
+  process.exit(0);
+}
+for (const path of [
+  "/stream",
+  "/freefall",
+  "/events",
+  "/display",
+  "/handoff",
+  "/tasks",
+]) {
+  const method = path === "/stream" || path === "/freefall" ? "GET" : "POST";
   if ((await fetch(base + path, { method })).status !== 403)
     throw Error("Unprotected desktop endpoint " + path);
 }
@@ -10,17 +99,18 @@ for (const path of ["/stream", "/freefall", "/events", "/display"]) {
 async function state() {
   return (await fetch(base + "/freefall", { headers })).json();
 }
-async function deliver(revision, text, expected, source = "chat") {
-  const res = await fetch(base + "/events", {
+async function post(path, body, expected) {
+  const res = await fetch(base + path, {
     method: "POST",
     headers: { ...headers, "Content-Type": "application/json" },
-    body: JSON.stringify({ revision, source, text }),
+    body: JSON.stringify(body),
   });
   if (res.status !== expected)
-    throw Error(
-      "Freefall delivery returned " + res.status + ", expected " + expected,
-    );
+    throw Error(path + " returned " + res.status + ", expected " + expected);
   if (res.ok) return res.json();
+}
+function deliver(revision, text, expected, source = "chat") {
+  return post("/events", { revision, source, text }, expected);
 }
 async function activate() {
   const res = await fetch(base + "/display", { method: "POST", headers });
@@ -68,6 +158,20 @@ if ((await state()).display !== "ready" || (await activate()) !== "ready")
 async function verifyTasks() {
   const { enabled, revision } = await state();
   if (!enabled || revision === initial.revision) throw Error("Stale switch");
+  await post("/handoff", { revision: initial.revision }, 409);
+  const ack = await post("/handoff", { revision }, 200);
+  if (ack.status !== "unconfigured" || ack.ready)
+    throw Error("Unconfigured handoff accepted");
+  const task = {
+    revision,
+    issued: Date.now(),
+    task: "Sort these windows",
+    sharing: false,
+    id: crypto.randomUUID(),
+  };
+  await post("/tasks", task, 409);
+  await post("/tasks", { ...task, issued: "now" }, 400);
+  await post("/tasks", { ...task, id: "invalid" }, 400);
   await deliver(initial.revision, "Stale", 409);
   await deliver(revision, "  ", 400);
   await deliver(revision, "bad\0text", 400);
@@ -127,6 +231,8 @@ ws.onmessage = async ({ data }) => {
     if (request === "freefall off") {
       const { enabled, revision } = await state();
       if (enabled) throw Error("Freefall did not switch off");
+      if ((await post("/handoff", { revision }, 200)).status !== "off")
+        throw Error("Disabled handoff accepted");
       await deliver(revision, "Disabled", 409);
     }
   }

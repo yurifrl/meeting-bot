@@ -85,6 +85,10 @@ spec:
               value: {{ required "desktopImage is required" $.Values.desktopImage | quote }}
             - name: FOLIO_DESKTOP_NAMESPACE
               value: "{{ $.Release.Namespace }}-desktops"
+            - name: FOLIO_MEETING_AI
+              value: "http://{{ $.Release.Name }}-meeting-ai.{{ $.Release.Namespace }}-desktops.svc:8080"
+            - name: FOLIO_DESKTOP_STARTUP_SECONDS
+              value: {{ $.Values.desktopStartupSeconds | quote }}
             - name: FREEFALL_PROVIDER
               value: {{ $.Values.freefallProvider | quote }}
             - name: FREEFALL_SECRET

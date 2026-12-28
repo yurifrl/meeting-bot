@@ -10,6 +10,8 @@ databaseSecret: folio-db
 googleSecret: ""
 # Minutes continuously alone before leaving Meet. Accepts fractions up to 1440.
 meetAloneMinutes: 5
+# A cold node may need several minutes to pull the desktop image.
+desktopStartupSeconds: 600
 tailnetSecret: ""
 imagePullPolicy: IfNotPresent
 components: [server, transcriber, speech]

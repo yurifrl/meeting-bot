@@ -365,7 +365,10 @@ function renderMeetTools() {
   const leave = $("#leaveMeet");
   const state = presentation?.state;
   const pending = pendingTool?.name;
-  const starting = state === "starting" || pending === "share_screen";
+  const starting =
+    state === "starting" ||
+    pending === "share_screen" ||
+    freefall?.sharePending;
   const stopping = state === "stopping" || pending === "stop_sharing";
   const leaving = pending === "leave";
   share.hidden = state === "sharing" || stopping;
@@ -383,7 +386,10 @@ function renderMeetTools() {
     desktopSwitch === "unconfigured";
   const message = [
     presentation?.error || (state === "sharing" && "Desktop visible in Meet"),
-    freefall?.message,
+    freefall?.message ||
+      (freefall?.owner === "desktop"
+        ? "Freefall on desktop"
+        : freefall?.owner === "meeting" && "Meeting AI"),
   ]
     .filter(Boolean)
     .join(" · ");
