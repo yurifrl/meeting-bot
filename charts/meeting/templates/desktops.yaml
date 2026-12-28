@@ -48,7 +48,7 @@ metadata:
 spec:
   hard:
     # Eight meeting desktops and a single warm, text-only meeting AI.
-    pods: "9"
+    pods: {{ ternary "9" "8" .Values.meetingAIEnabled | quote }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

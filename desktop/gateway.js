@@ -198,6 +198,7 @@ async function freefall(ws, request) {
     if (enabled !== (request === "on")) {
       enabled = request === "on";
       switchVersion++;
+      visionProbe = undefined;
       revoke();
       ws.publish("freefall", switchStatus());
     }
@@ -327,9 +328,16 @@ function agent(input, signal, timeout) {
 // probe isolated from desktop sockets, user content and individual requests.
 let visionProbe;
 let retryAt = 0;
+let checkedAt = 0;
 function visionReady() {
+  // Recheck on later transfers. A burst of manual keyboard input can
+  // change the revision repeatedly, so share recent successful probes.
+  if (checkedAt && Date.now() - checkedAt >= 120000) {
+    checkedAt = 0;
+    visionProbe = undefined;
+  }
   if (!visionProbe && Date.now() >= retryAt) {
-    visionProbe = invoke(
+    const probe = invoke(
       "agent.py",
       { check: "vision" },
       { FREEFALL_PROVIDER: provider, [keys[vendor]]: modelKey },
@@ -341,12 +349,15 @@ function visionReady() {
       )
       .catch(() => false)
       .then((ready) => {
-        if (!ready) {
+        if (visionProbe !== probe) return false;
+        if (ready) checkedAt = Date.now();
+        else {
           visionProbe = undefined;
           retryAt = Date.now() + 120000;
         }
         return ready;
       });
+    visionProbe = probe;
   }
   return visionProbe ?? false;
 }

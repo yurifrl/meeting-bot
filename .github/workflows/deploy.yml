@@ -93,7 +93,7 @@ jobs:
             docker buildx imagetools create --tag "$tag" "$tag-amd64" "$tag-arm64"
           done
           mkdir -p k8s
-          printf 'image: ghcr.io/yurifrl/meeting-bot:sha-%s\ndesktopImage: ghcr.io/yurifrl/meeting-desktop:sha-%s\n' "$GITHUB_SHA" "$GITHUB_SHA" > k8s/values.yaml
+          printf 'image: ghcr.io/yurifrl/meeting-bot:sha-%s\ndesktopImage: ghcr.io/yurifrl/meeting-desktop:sha-%s\nmeetingAIEnabled: true\n' "$GITHUB_SHA" "$GITHUB_SHA" > k8s/values.yaml
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add k8s/values.yaml

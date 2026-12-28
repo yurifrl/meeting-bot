@@ -1,6 +1,8 @@
 image: folio:dev
 speechImage: ""
 desktopImage: ""
+# Published together with the exact image pair. Legacy pins cannot run --meeting.
+meetingAIEnabled: false
 adminOrigin: ""
 adminSecret: ""
 freefallProvider: "openrouter:openai/gpt-4.1-mini"

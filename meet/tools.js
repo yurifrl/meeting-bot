@@ -94,7 +94,7 @@ export function installTools(s, code, browser, desktops, meeting) {
     enabled: () => desktops.freefallEnabled(id),
     meeting,
     desktop: () => desktops.agent(id),
-    turn: () => desktops.turn(id),
+    turn: (lifetime) => desktops.turn(id, lifetime),
     start: (signal) => ready(signal, true),
     callTool: (tool, cancel, issued) => runTool(s, tool, cancel, issued),
     sharing: () => s.presentation.status.state === "sharing",

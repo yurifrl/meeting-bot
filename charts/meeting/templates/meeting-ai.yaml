@@ -1,4 +1,4 @@
-{{- if .Values.adminOrigin }}
+{{- if and .Values.adminOrigin .Values.meetingAIEnabled }}
 {{- $ns := printf "%s-desktops" .Release.Namespace }}
 {{- $name := printf "%s-meeting-ai" .Release.Name }}
 # Private to the Folio server via the namespace NetworkPolicy in desktops.yaml.

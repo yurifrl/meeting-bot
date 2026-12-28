@@ -27,7 +27,7 @@ USER 1000:1000
 DOCKER
 kind load docker-image folio-ci-desktop:fixture --name folio-ci
 helm install folio charts/meeting -n folio "${images[@]}" \
-  --set desktopImage=folio-ci-desktop:fixture,freefallProvider=openrouter:folio-ci \
+  --set desktopImage=folio-ci-desktop:fixture,freefallProvider=openrouter:folio-ci,meetingAIEnabled=true \
   --set adminOrigin=https://localhost:8443,adminSecret=folio-admin,googleSecret=folio-admin,postgres.enabled=true --wait --timeout 4m
 # Route only the disposable Listener's Chromium to the loopback fixture.
 kubectl -n folio set env deployment/folio-server CHROME_EXECUTABLE=/tmp/meet/chrome

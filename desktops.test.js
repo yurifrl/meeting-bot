@@ -1,4 +1,5 @@
 import { test, expect, mock, spyOn } from "bun:test";
+import { installTools } from "./meet/tools.js";
 import { adminAccess } from "./admin.js";
 import { desktopPool, desktopSockets } from "./desktops.js";
 
@@ -609,6 +610,36 @@ test("off, manual revision changes and pod loss invalidate outstanding decisions
     expect(pool.agent(id)).not.toBe(agent);
     if (change === "removed") expect(pods.size).toBe(0);
   }
+});
+
+test("an earlier meeting decision cannot survive the first desktop being switched off and on", async () => {
+  const { pool, pods } = setup();
+  const s = { id, admitted: true };
+  const reply = Promise.withResolvers();
+  installTools(s, "abc-defg-hij", mock(), pool, () => reply.promise);
+  const leaving = s.forward("chat", "@Folio leave");
+  expect(pods.size).toBe(0);
+  await pool.start(id, true);
+  pods.get("folio-" + id).status = readyPod;
+  await pool.reconcile();
+  let client;
+  pool.upgrade(
+    id,
+    {},
+    {
+      upgrade(_, c) {
+        client = c;
+        return true;
+      },
+    },
+    () => true,
+  );
+  client.data.entry.setFreefall(false);
+  client.data.entry.setFreefall(true);
+  reply.resolve({ tool: "leave" });
+  await leaving;
+  expect(s.stopped).toBeUndefined();
+  s.freefall.close();
 });
 
 test("a stopped desktop cannot accept a late handoff", async () => {

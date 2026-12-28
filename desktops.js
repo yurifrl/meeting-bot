@@ -173,6 +173,26 @@ export function desktopPool(
 ) {
   const desired = new Map();
   const switchedOff = new Set();
+  // A decision can predate even the first pod. Carry the same authority
+  // into that pod so that a switch or disconnect revokes the older reply.
+  const beforeStart = new Map();
+  function turn(id, lifetime) {
+    const entry = desired.get(id);
+    if (entry) return entry.turn.signal;
+    if (!lifetime || lifetime.aborted) return;
+    if (!beforeStart.has(id)) {
+      const pending = new AbortController();
+      beforeStart.set(id, pending);
+      lifetime.addEventListener(
+        "abort",
+        () => {
+          if (beforeStart.get(id) === pending) beforeStart.delete(id);
+        },
+        { once: true },
+      );
+    }
+    return beforeStart.get(id).signal;
+  }
   let running;
   function revoke(entry, reason) {
     const old = entry.turn;
@@ -364,7 +384,7 @@ export function desktopPool(
     if (!desired.has(id)) {
       desired.set(id, {
         meet,
-        turn: new AbortController(),
+        turn: beforeStart.get(id) ?? new AbortController(),
         inCall: false,
         key: crypto.randomUUID(),
         setFreefall(enabled) {
@@ -378,6 +398,7 @@ export function desktopPool(
         seen: now(),
         state: "starting",
       });
+      beforeStart.delete(id);
     }
     return reconcile();
   }
@@ -386,6 +407,8 @@ export function desktopPool(
     start,
     stop(id) {
       switchedOff.delete(id);
+      beforeStart.get(id)?.abort("lost");
+      beforeStart.delete(id);
       const entry = desired.get(id);
       if (entry) expire(entry);
       desired.delete(id);
@@ -396,7 +419,7 @@ export function desktopPool(
       if (entry) entry.seen = now();
     },
     freefallEnabled: (id) => !switchedOff.has(id),
-    turn: (id) => desired.get(id)?.turn.signal,
+    turn,
     agent: (id) => desired.get(id)?.agent,
     agentError: (id) => desired.get(id)?.aiError,
     upgrade(id, req, server, valid) {

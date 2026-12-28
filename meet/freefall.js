@@ -255,7 +255,7 @@ export function desktopBridge({
         if (!owner && desktop()) await transfer();
         if (!live()) return;
         const before = version;
-        const control = turn();
+        const control = turn(signal);
         const previous = [...waiting].at(-1);
         const event = {
           source,
