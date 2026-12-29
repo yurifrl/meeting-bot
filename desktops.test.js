@@ -1,5 +1,7 @@
 import { test, expect, mock, spyOn } from "bun:test";
 import { installTools } from "./meet/tools.js";
+import { adminVoice } from "./meet/admin-voice.js";
+import { wav } from "./media.js";
 import { adminAccess } from "./admin.js";
 import { desktopPool, desktopSockets } from "./desktops.js";
 
@@ -687,6 +689,41 @@ test("off, manual revision changes and pod loss invalidate outstanding decisions
     ).rejects.toBeDefined();
     expect(pool.agent(id)).not.toBe(agent);
     if (change === "removed") expect(pods.size).toBe(0);
+  }
+});
+
+test("a recording from before first startup cannot run after the desktop stops", async () => {
+  const { pool } = setup();
+  const s = { id, admitted: true };
+  const decide = mock(async () => ({ tool: "leave" }));
+  installTools(s, "abc-defg-hij", mock(), pool, decide);
+  const started = Promise.withResolvers();
+  const decoded = Promise.withResolvers();
+  const recognizer = spyOn(globalThis, "fetch").mockImplementation(() => {
+    started.resolve();
+    return decoded.promise;
+  });
+  try {
+    const response = adminVoice(
+      s,
+      new Request(origin + "/" + id + "/voice", {
+        method: "POST",
+        headers: { "Content-Type": "audio/wav" },
+        body: wav(Buffer.alloc(32000, 1)),
+      }),
+      () => true,
+    );
+    await started.promise;
+    await pool.start(id, true);
+    await pool.stop(id);
+    decoded.resolve(Response.json({ segments: [{ text: "Leave the call" }] }));
+    expect((await response).status).toBe(409);
+    expect(decide).not.toHaveBeenCalled();
+    expect(s.stopped).toBeFalsy();
+    expect(s.freefall.turn().aborted).toBe(false);
+  } finally {
+    recognizer.mockRestore();
+    s.freefall.close();
   }
 });
 

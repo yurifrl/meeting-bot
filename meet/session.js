@@ -92,7 +92,7 @@ export async function monitor(
     const ms = Math.max(lastChatAt + 1, at - s.start);
     // A Freefall switch or desktop loss during persistence revokes this
     // request even if automation is back on by the time the write finishes.
-    const turn = s.chatTurn?.();
+    const turn = s.freefall?.turn();
     lastChatAt = ms;
     pending++;
     chatWrites = chatWrites.then(async () => {

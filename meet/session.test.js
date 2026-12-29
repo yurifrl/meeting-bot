@@ -438,7 +438,7 @@ test("changing desktop control while chat saves revokes just the old request", a
         at: 0,
         onPoll(s) {
           s.saveChat.mockReturnValueOnce(writing.promise);
-          s.chatTurn = () => turn.signal;
+          s.freefall = { turn: () => turn.signal, close: mock() };
         },
       },
       { at: 750 },
@@ -447,7 +447,7 @@ test("changing desktop control while chat saves revokes just the old request", a
         at: 3000,
         onPoll(s) {
           turn.abort("changed");
-          s.chatTurn = () => new AbortController().signal;
+          s.freefall.turn = () => new AbortController().signal;
           writing.resolve(1);
         },
       },

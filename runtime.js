@@ -197,7 +197,7 @@ async function monitorMeet(s, code, desktops) {
       {
         desktopSpeech: (wav) =>
           s.admitted && !s.stopped ? s.freefall?.transcribe(wav) : undefined,
-        authority: () => desktops?.turn(s.id),
+        authority: () => s.freefall?.turn(),
       },
     );
     const command = (...args) =>
@@ -213,10 +213,7 @@ async function monitorMeet(s, code, desktops) {
       );
       return JSON.parse(out).data.result;
     }
-    if (desktops) {
-      installTools(s, code, command, desktops);
-      s.chatTurn = () => desktops.turn(s.id);
-    }
+    if (desktops) installTools(s, code, command, desktops);
     await monitor(s, code, command, speech, evaluate);
   } finally {
     await s.speaker?.close().catch(() => {

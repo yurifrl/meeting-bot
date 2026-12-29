@@ -11,7 +11,7 @@ export async function adminVoice(session, req, valid) {
   if (req.headers.get("content-type")?.split(";")[0].trim() !== "audio/wav")
     return fail("Expected a WAV recording", 415);
   const issued = Date.now();
-  const turn = session?.chatTurn?.();
+  const turn = session?.freefall?.turn();
   const available = () =>
     session?.admitted &&
     !session.stopped &&
@@ -30,7 +30,7 @@ export async function adminVoice(session, req, valid) {
     if (wav instanceof Response) return wav;
     if (!validWav(wav)) return fail("Invalid microphone recording", 400);
     if (!available()) return fail("Meeting or desktop changed", 409);
-    const decoded = await session.freefall.transcribe(wav);
+    const decoded = await session.freefall.transcribe(wav, "admin_voice");
     if (!available()) return fail("Meeting or desktop changed", 409);
     const { segments } = decoded ?? (await recognize(wav, 1, true));
     const text = segments

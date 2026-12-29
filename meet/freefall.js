@@ -99,7 +99,8 @@ export function desktopBridge({
     return owner;
   }
   function acquire() {
-    if (owner) return Promise.resolve(owner);
+    // During handoff everyone waits on the same promise, in arrival order.
+    if (owner && !startup) return Promise.resolve(owner);
     if (!startup) {
       report("starting", "Starting the desktop…", notices.starting);
       startup = start(signal)
@@ -118,59 +119,57 @@ export function desktopBridge({
     }
     return startup;
   }
-  function runTask(agent, id, task, issued) {
+  function enqueue(action) {
     if (queued >= 8) return report("busy", "Desktop queue full.", notices.busy);
     queued++;
-    work = work
-      .then(async () => {
-        if (!live() || agent !== owner) return;
-        // A stop can be in flight or unconfirmed. Never proceed under the
-        // assumption that a failed stop made the desktop private.
-        const view = await presentation();
-        if (!live() || agent !== owner) return;
-        if (
-          view.error ||
-          !["idle", "sharing"].includes(view.state) ||
-          (!canShare(issued) && view.state !== "idle")
-        )
-          return report(
-            "error",
-            "Presentation state uncertain.",
-            notices.taskFailed,
-          );
-        report("working", "Freefall is working on the desktop.");
-        const result = await agent
-          .execute(
-            { id, issued, task, sharing: view.state === "sharing" },
-            signal,
-          )
-          .catch(() => null);
-        if (!live() || agent !== owner) return;
-        if (result?.status === "done" && result.actions > 0)
-          report("ready", "Freefall finished the desktop task.", notices.done);
-        else if (result?.status === "busy")
-          report("busy", "This request didn’t run.", notices.busy);
-        else {
-          const reason =
-            result?.status === "blocked"
-              ? "Freefall blocked an input."
-              : result?.status === "timeout"
-                ? "Freefall timed out."
-                : !result
-                  ? "No desktop response."
-                  : "Could not verify the desktop task.";
-          const count = result?.actions;
-          const detail =
-            Number.isSafeInteger(count) && count >= 0
-              ? ` ${count} desktop action${count === 1 ? "" : "s"} recorded.`
-              : "";
-          report("error", reason + detail, notices.taskFailed);
-        }
-      })
-      .finally(() => {
-        queued--;
-      });
-    return work;
+    const next = work.then(action).finally(() => {
+      queued--;
+    });
+    // Each caller observes its own failure without poisoning the next task.
+    work = next.catch(() => {});
+    return next;
+  }
+  async function runTask(agent, id, task, issued) {
+    if (!live() || agent !== owner) return;
+    // A stop can be in flight or unconfirmed. Never proceed under the
+    // assumption that a failed stop made the desktop private.
+    const view = await presentation();
+    if (!live() || agent !== owner) return;
+    if (
+      view.error ||
+      !["idle", "sharing"].includes(view.state) ||
+      (!canShare(issued) && view.state !== "idle")
+    )
+      return report(
+        "error",
+        "Presentation state uncertain.",
+        notices.taskFailed,
+      );
+    report("working", "Freefall is working on the desktop.");
+    const result = await agent
+      .execute({ id, issued, task, sharing: view.state === "sharing" }, signal)
+      .catch(() => null);
+    if (!live() || agent !== owner) return;
+    if (result?.status === "done" && result.actions > 0)
+      report("ready", "Freefall finished the desktop task.", notices.done);
+    else if (result?.status === "busy")
+      report("busy", "This request didn’t run.", notices.busy);
+    else {
+      const reason =
+        result?.status === "blocked"
+          ? "Freefall blocked an input."
+          : result?.status === "timeout"
+            ? "Freefall timed out."
+            : !result
+              ? "No desktop response."
+              : "Could not verify the desktop task.";
+      const count = result?.actions;
+      const detail =
+        Number.isSafeInteger(count) && count >= 0
+          ? ` ${count} desktop action${count === 1 ? "" : "s"} recorded.`
+          : "";
+      report("error", reason + detail, notices.taskFailed);
+    }
   }
   async function dispatch({ tool, task }, event, id, issued, previous) {
     if (tool === "leave") return callTool(tool);
@@ -207,53 +206,65 @@ export function desktopBridge({
       const agent = await acquire();
       if (task && cold && !waiting.delete(id)) return;
       if (!live() || !agent || owner !== agent) return;
-      if (share && cold && canShare(issued) && !sharing()) {
-        // The meeting AI may ask for a presentation before a desktop exists.
-        // Only the active desktop agent can call it after handoff. A later
-        // decision cannot expand the original request or restore a revoked grant.
-        const grant = await agent
-          .decide(
-            {
-              ...event,
-              context: { sharing: false, starting: false, pending: false },
-            },
-            signal,
+      if (!task && !share) return;
+      // Reserve the place before waiting for permission or video. A later
+      // request must not act on a desktop the first one hasn't prepared yet.
+      await enqueue(async () => {
+        if (!live() || owner !== agent) return;
+        if (share && cold && canShare(issued) && !sharing()) {
+          // The meeting AI may ask for a presentation before a desktop exists.
+          // Only the active desktop agent can call it after handoff. A later
+          // decision cannot expand the original request or restore a revoked grant.
+          const grant = await agent
+            .decide(
+              {
+                ...event,
+                context: { sharing: false, starting: false, pending: false },
+              },
+              signal,
+            )
+            .catch(() => null);
+          if (!live() || owner !== agent) return;
+          if (
+            canShare(issued) &&
+            (grant?.tool !== tool ||
+              grant.task !== task ||
+              Object.keys(grant).length !== (task ? 2 : 1))
           )
-          .catch(() => null);
-        if (!live() || owner !== agent) return;
-        if (
-          canShare(issued) &&
-          (grant?.tool !== tool ||
-            grant.task !== task ||
-            Object.keys(grant).length !== (task ? 2 : 1))
-        )
-          return report(
-            "error",
-            "Presentation not confirmed.",
-            notices.shareFailed,
+            return report(
+              "error",
+              "Presentation not confirmed.",
+              notices.shareFailed,
+            );
+        }
+        if (share && canShare(issued)) {
+          const confirmed = await callTool(
+            "share_screen",
+            agent.signal,
+            issued,
           );
-      }
-      if (share && canShare(issued)) {
-        const confirmed = await callTool("share_screen", agent.signal, issued);
-        if (!live() || owner !== agent) return;
-        if (confirmed && sharing()) report("ready", undefined, notices.sharing);
-        else if (canShare(issued) || (await presentation()).error)
-          return report(
-            "error",
-            "Could not confirm sharing.",
-            notices.shareFailed,
-          );
-      }
-      if (task) return runTask(agent, id, task, issued);
+          if (!live() || owner !== agent) return;
+          if (confirmed && sharing())
+            report("ready", undefined, notices.sharing);
+          else if (canShare(issued) || (await presentation()).error)
+            return report(
+              "error",
+              "Could not confirm sharing.",
+              notices.shareFailed,
+            );
+        }
+        shares.delete(id);
+        if (task) return runTask(agent, id, task, issued);
+      });
     } finally {
       shares.delete(id);
       waiting.delete(id);
     }
   }
   return {
-    // A decode has no side effects. Only a saved, complete utterance may
-    // reach forward(), including when a lost desktop forces a second decode.
-    async transcribe(wav) {
+    turn: () => turn(signal),
+    // Only Meet audio changes the status of the continuous Meet stream.
+    async transcribe(wav, source = "speech") {
       adopt();
       const agent = owner;
       if (!live() || !agent) return;
@@ -271,10 +282,10 @@ export function desktopBridge({
             typeof s.text === "string",
         )
       ) {
-        audioSource = "listener";
+        if (source === "speech") audioSource = "listener";
         return;
       }
-      if (result.segments.some((s) => s.text.trim())) {
+      if (source === "speech" && result.segments.some((s) => s.text.trim())) {
         audioSource = "desktop";
         batches++;
       }
@@ -315,17 +326,32 @@ export function desktopBridge({
           },
         };
         const cancel = control ? AbortSignal.any([control, signal]) : signal;
-        const decision = (owner?.decide ?? meeting)(event, cancel);
-        decisions.add(decision);
+        // Interpret concurrently, but admit GUI work in input order even
+        // when a later model response wins the race. Controls bypass this.
+        const earlier = [...decisions];
+        const decision = Promise.withResolvers();
+        decisions.add(decision.promise);
         let reply;
         try {
-          reply = await decision;
+          reply = await (owner?.decide ?? meeting)(event, cancel);
+          if (
+            earlier.length &&
+            ["share_screen", "share_and_task", "desktop_task"].includes(
+              reply?.tool,
+            )
+          )
+            await Promise.all(earlier);
         } finally {
-          decisions.delete(decision);
+          decisions.delete(decision.promise);
+          decision.resolve();
         }
         if (!live() || cancel.aborted || before !== version) return;
         const size = Object.keys(reply).length;
-        if (!size) return;
+        if (!size) {
+          if (source === "admin_voice" && !queued && !startup)
+            report("ready", "I couldn't identify an action in the recording.");
+          return;
+        }
         const { tool, task } = reply;
         if (
           (size === 1 &&

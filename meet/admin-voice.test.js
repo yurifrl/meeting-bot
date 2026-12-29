@@ -7,10 +7,10 @@ function setup() {
   const valid = mock(() => true);
   const room = {
     admitted: true,
-    chatTurn: () => turn.signal,
     forward: mock(),
     saveChat: mock(),
     freefall: {
+      turn: () => turn.signal,
       status: { state: "ready" },
       transcribe: mock(async () => ({
         segments: [{ text: "Open" }, { text: "the folder." }],
@@ -39,7 +39,10 @@ test("admin voice sends one direct request per recording without delaying anothe
     expect(res.status).toBe(202);
     expect(res.headers.get("cache-control")).toBe("no-store");
     expect(await res.json()).toEqual({ text: "Open the folder." });
-    expect(room.freefall.transcribe.mock.calls[i][0]).toEqual(input);
+    expect(room.freefall.transcribe.mock.calls[i]).toEqual([
+      input,
+      "admin_voice",
+    ]);
     expect(room.forward.mock.calls[i].slice(0, 2)).toEqual([
       "admin_voice",
       "Open the folder.",

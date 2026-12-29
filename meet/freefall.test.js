@@ -129,6 +129,58 @@ test("consecutive voice requests use desktop audio and a lost decoder falls back
   }
 });
 
+test("private admin speech cannot set or clear Meet audio indicators", async () => {
+  const { bridge, ready } = setup();
+  const desktop = ready();
+  const decoded = {
+    language: "en",
+    segments: [{ start: 0, end: 1, text: "Do this" }],
+  };
+  desktop.transcribe = mock(async () => decoded);
+  const wav = Buffer.alloc(1);
+  expect(await bridge.transcribe(wav, "admin_voice")).toEqual(decoded);
+  expect(bridge.status.audio).toEqual({ source: "listener", batches: 0 });
+  await bridge.transcribe(wav);
+  await bridge.transcribe(wav, "admin_voice");
+  desktop.transcribe.mockRejectedValueOnce(Error("Decoder unavailable"));
+  expect(await bridge.transcribe(wav, "admin_voice")).toBeUndefined();
+  expect(bridge.status.audio).toEqual({ source: "desktop", batches: 1 });
+});
+
+test("a follow-up waits for the first desktop request's share grant, presentation and work", async () => {
+  const { bridge, ready, meeting, driver } = setup();
+  const grant = Promise.withResolvers();
+  const starting = Promise.withResolvers();
+  const present = Promise.withResolvers();
+  meeting
+    .mockResolvedValueOnce(request)
+    .mockResolvedValueOnce({ tool: "desktop_task", task: "color it red" });
+  const first = bridge.forward("chat", words);
+  await Promise.resolve();
+  const second = bridge.forward("admin_voice", "color it red");
+  const agent = ready();
+  agent.decide.mockReturnValueOnce(grant.promise);
+  driver.start.mockImplementationOnce(async () => {
+    starting.resolve();
+    await present.promise;
+    driver.live = true;
+  });
+  await Bun.sleep(0);
+  expect(agent.decide).toHaveBeenCalledTimes(1);
+  expect(agent.execute).not.toHaveBeenCalled();
+  grant.resolve(request);
+  await starting.promise;
+  expect(agent.execute).not.toHaveBeenCalled();
+  present.resolve();
+  await Promise.all([first, second]);
+  expect(
+    agent.execute.mock.calls.map(([item]) => [item.task, item.sharing]),
+  ).toEqual([
+    [request.task, true],
+    ["color it red", true],
+  ]);
+});
+
 test("speech during active desktop work waits in order and both tasks finish once", async () => {
   const { bridge, ready, meeting } = setup();
   const agent = ready();
@@ -154,6 +206,30 @@ test("speech during active desktop work waits in order and both tasks finish onc
     "save it",
   ]);
   expect(meeting).not.toHaveBeenCalled();
+});
+
+test("a faster follow-up decision waits for the first, but a stop is immediate", async () => {
+  const { bridge, ready, driver, session } = setup();
+  const agent = ready();
+  expect(bridge.status.owner).toBe("desktop");
+  expect(await runTool(session, "share_screen")).toBe(true);
+  const held = Promise.withResolvers();
+  agent.decide
+    .mockReturnValueOnce(held.promise)
+    .mockResolvedValueOnce({ tool: "desktop_task", task: "save it" })
+    .mockResolvedValueOnce({ tool: "stop_sharing" });
+  const first = bridge.forward("speech", "Hey Folio, draw");
+  const next = bridge.forward("admin_voice", "save it");
+  await Bun.sleep(0);
+  expect(agent.execute).not.toHaveBeenCalled();
+  await bridge.forward("speech", "Folio stop sharing");
+  expect(driver.live).toBe(false);
+  held.resolve({ tool: "desktop_task", task: "draw" });
+  await Promise.all([first, next]);
+  expect(agent.execute.mock.calls.map(([event]) => event.task)).toEqual([
+    "draw",
+    "save it",
+  ]);
 });
 
 test("cold handoff keeps the request ID and capture time and confirms video before GUI input", async () => {
@@ -239,6 +315,19 @@ test("corrections and cancellations during startup supersede only the pending re
       tool === "cancel_pending" ? [] : ["draw a tree instead"],
     );
   }
+});
+
+test("an ignored direct recording clears a previous success without a Meet notice", async () => {
+  const { bridge, ready, notify } = setup();
+  const agent = ready();
+  agent.decide.mockResolvedValueOnce({ tool: "desktop_task", task: "Draw" });
+  await bridge.forward("admin_voice", "Draw");
+  expect(bridge.status.message).toContain("finished");
+  await bridge.forward("speech", "ordinary conversation");
+  expect(bridge.status.message).toContain("finished");
+  await bridge.forward("admin_voice", "Hello");
+  expect(bridge.status.message).toContain("couldn't identify an action");
+  expect(notify.mock.calls).toEqual([[notices.done]]);
 });
 
 test("the meeting classifier cannot act across an admin off/on switch", async () => {

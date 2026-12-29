@@ -439,7 +439,8 @@ agent-browser wait --fn 'document.querySelector("#meetToolStatus").textContent.i
 check_chat_ui
 agent-browser screenshot "$RUNNER_TEMP/folio-handoff-1440x1040.png"
 
-# Observe Chrome's actual tracks so cancelling must release the microphone.
+# Observe the real tracks, upload and response from this synthetic browser.
+# Resource Timing can omit entries or status codes and has no response body.
 agent-browser wait '#voicePanel:not([hidden]) #voiceButton:enabled'
 agent-browser eval '(() => {
   const devices = navigator.mediaDevices;
@@ -450,9 +451,39 @@ agent-browser eval '(() => {
     micTracks.push(...stream.getAudioTracks());
     return stream;
   };
-  window.voiceUploads = () => performance.getEntriesByType("resource")
-    .filter(entry => entry.name.endsWith("/voice"));
+  const send = window.fetch.bind(window);
+  window.voiceUploads = [];
+  window.fetch = (url, options) => {
+    const result = send(url, options);
+    if (!String(url).endsWith("/voice")) return result;
+    const wav = options.body;
+    const upload = { method: options.method, type: wav.type, bytes: wav.size };
+    voiceUploads.push(upload);
+    wav.arrayBuffer().then(buffer => {
+      let peak = 0;
+      for (const n of new Int16Array(buffer, 44)) peak = Math.max(peak, Math.abs(n));
+      upload.peak = peak;
+    });
+    result.then(async response => {
+      upload.status = response.status;
+      const body = await response.clone().text();
+      if (response.status === 202) upload.text = JSON.parse(body).text;
+      else upload.error = body.slice(0, 160);
+    }, error => { upload.error = error.name; });
+    return result;
+  };
 })()'
+voice_diagnostics() {
+  agent-browser eval '({
+    message: document.querySelector("#voiceStatus")?.textContent,
+    elapsed: document.querySelector("#voiceTime")?.textContent,
+    button: document.querySelector("#voiceButton span")?.textContent,
+    tracks: window.micTracks?.map(t => ({ state: t.readyState, muted: t.muted, rate: t.getSettings().sampleRate })),
+    uploads: window.voiceUploads
+  })' || true
+  agent-browser screenshot "$RUNNER_TEMP/folio-voice-failure-1440x1040.png" || true
+}
+trap voice_diagnostics ERR
 record_admin() {
   agent-browser click '#voiceButton'
   agent-browser wait --fn "micTracks.length === $1 && micTracks.at(-1).readyState === 'live' &&
@@ -460,22 +491,29 @@ record_admin() {
     document.querySelector('#voiceButton:enabled')?.textContent.trim() === 'Send voice'"
 }
 record_admin 1
-# The fake microphone plays 2.75 seconds of audio, including leading silence.
-agent-browser batch --bail "wait 4000" "click #voiceButton"
+# The clip ends at 2.75 s. Wait for four seconds of actual worklet samples,
+# since Chrome on a loaded runner can lag behind the wall clock.
+agent-browser wait --fn 'parseInt(document.querySelector("#voiceTime").textContent, 10) >= 4'
+agent-browser click '#voiceButton'
+agent-browser wait --fn 'document.querySelector("#voiceButton:enabled span")?.textContent === "Talk to Folio"' --timeout 60000
 agent-browser wait --fn 'micTracks[0].readyState === "ended" &&
-  voiceUploads().length === 1 && voiceUploads()[0].responseStatus === 202 &&
-  /Folio heard “please write blue ocean and save[.!?]?”/i.test(document.querySelector("#voiceStatus").textContent)' --timeout 60000
-meet_segments=$(jq '.segments' <<<"$call")
+  voiceUploads.length === 1 && voiceUploads[0].method === "POST" &&
+  voiceUploads[0].type === "audio/wav" && voiceUploads[0].peak > 32 &&
+  voiceUploads[0].status === 202 && /^please write blue ocean and save[.!?]?$/i.test(voiceUploads[0].text) &&
+  document.querySelector("#voiceStatus").textContent === "Folio heard “" + voiceUploads[0].text + "”"' --timeout 3000
+before_admin="$call"
 wait_for_call '(.chat | length) >= 10'
-jq -e --argjson saved "$meet_segments" '.segments == $saved and .connection.freefall.owner == "desktop"
+jq -e --argjson saved "$before_admin" '.segments == $saved.segments and .connection.freefall.owner == "desktop"
+  and .connection.freefall.audio == $saved.connection.freefall.audio
   and (.chat | length == 10 and .[-1].bot and .[-1].body == .[-2].body and .[-1].event != .[-2].event)' <<<"$call"
 check_saved_edits "Handoff complete" "Blue Ocean" "Green Mountain" "Blue Ocean"
 agent-browser screenshot "$RUNNER_TEMP/folio-admin-voice-1440x1040.png"
 record_admin 2
 agent-browser click '#voiceCancel'
 agent-browser wait --fn 'micTracks[1].readyState === "ended" && document.querySelector("#voiceCancel").hidden &&
-  document.querySelector("#voiceButton:enabled")?.textContent.trim() === "Talk to Folio" && voiceUploads().length === 1'
+  document.querySelector("#voiceButton:enabled")?.textContent.trim() === "Talk to Folio" && voiceUploads.length === 1'
 desktop_trace | jq -se 'map(.event) == ["vision_ready","share_and_task","plan","verify","desktop_task","voice_plan","verify","desktop_task","followup_plan","verify","desktop_task","voice_plan","verify"]'
+trap - ERR
 echo "Admin speech without a wake word saved one edit and stayed out of the Meet transcript. Cancelling the next capture released the mic without uploading."
 agent-browser close
 

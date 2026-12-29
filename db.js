@@ -1,6 +1,7 @@
 import { SQL } from "bun";
 export const db = process.env.STUDIO_DB
-  ? new SQL(process.env.STUDIO_DB)
+  // The server and transcriber share a ten-connection role on Nostos.
+  ? new SQL(process.env.STUDIO_DB, { max: 4, idleTimeout: 30 })
   : new SQL({
       adapter: "postgres",
       path: process.cwd() + "/.local/.s.PGSQL.54982",
