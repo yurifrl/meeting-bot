@@ -424,6 +424,7 @@ wait_for_marker captured
 open_admin
 agent-browser set viewport 1440 1040
 agent-browser wait --fn 'document.querySelector("#desktop")?.contentDocument?.querySelector("canvas[data-live]") && !document.querySelector("#stopSharing").hidden' --timeout 45000
+agent-browser wait --fn 'document.querySelector("#meetToolStatus").textContent.includes("Speech decoded on desktop")' --timeout 15000
 check_chat_ui
 agent-browser screenshot "$RUNNER_TEMP/folio-handoff-1440x1040.png"
 agent-browser close

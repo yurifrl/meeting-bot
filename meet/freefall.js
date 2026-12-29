@@ -274,8 +274,10 @@ export function desktopBridge({
         audioSource = "listener";
         return;
       }
-      audioSource = "desktop";
-      batches++;
+      if (result.segments.some((s) => s.text.trim())) {
+        audioSource = "desktop";
+        batches++;
+      }
       return result;
     },
     get status() {

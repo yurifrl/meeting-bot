@@ -427,6 +427,7 @@ function renderMeetTools() {
     desktopSwitch === "unconfigured";
   const message = [
     presentation?.error || (state === "sharing" && "Desktop visible in Meet"),
+    freefall?.audio?.source === "desktop" && "Speech decoded on desktop",
     freefall?.message ||
       (freefall?.owner === "desktop"
         ? "Freefall on desktop"

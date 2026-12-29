@@ -25,7 +25,7 @@ export function transcription(
   onError = (e) => console.error("Speech batch failed", e.message),
   onSpeech,
   query = db,
-  desktopSpeech,
+  { desktopSpeech, authority } = {},
 ) {
   let chain = Promise.resolve();
   let pending = 0;
@@ -46,20 +46,22 @@ export function transcription(
   const utterances = new Map();
   const pauseMs = 850;
   function emit(turn) {
-    if (turn.text && !turn.failed && !turn.dropped)
+    if (turn.text && !turn.failed && !turn.dropped && !turn.signal?.aborted)
       onSpeech?.(turn.text, turn.start);
     turn.text = "";
     turn.until = null;
     turn.failed = false;
   }
   function decodeBatch(who, at, bytes) {
-    if (onSpeech && !utterances.has(who)) utterances.set(who, { text: "" });
     const turn = utterances.get(who);
     const end = at + (bytes.length - 44) / 32;
     const queued = enqueue(async () => {
       try {
         // Retry only decoding, in this batch's place in the write queue.
-        const decoded = desktopSpeech && (await desktopSpeech(bytes));
+        const decoded =
+          !turn?.signal?.aborted && desktopSpeech
+            ? await desktopSpeech(bytes)
+            : undefined;
         const { segments, language } =
           decoded ?? (await recognize(bytes, 3, !!onSpeech));
         for (const [i, seg] of segments.entries()) {
@@ -111,12 +113,22 @@ export function transcription(
     return chain;
   }
   return {
-    push: buffer.push,
+    push(frame) {
+      // Retain permission from the first sample, even when a desktop is
+      // replaced between capture, decoding, persistence and dispatch.
+      if (onSpeech && !utterances.has(frame.who))
+        utterances.set(frame.who, { text: "", signal: authority?.() });
+      buffer.push(frame);
+    },
     flush,
     caption({ speaker, text, at, capturedAt = at }) {
       const event = JSON.stringify(["caption", at, speaker]);
+      const signal = authority?.();
       return enqueue(async () => {
-        if (await append(query, id, event, speaker, text, null, at))
+        if (
+          (await append(query, id, event, speaker, text, null, at)) &&
+          !signal?.aborted
+        )
           onSpeech?.(text, capturedAt);
       });
     },

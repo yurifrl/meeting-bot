@@ -193,8 +193,11 @@ async function monitorMeet(s, code, desktops) {
         s.forward?.("speech", text, s.start + at);
       },
       db,
-      (wav) =>
-        s.admitted && !s.stopped ? s.freefall?.transcribe(wav) : undefined,
+      {
+        desktopSpeech: (wav) =>
+          s.admitted && !s.stopped ? s.freefall?.transcribe(wav) : undefined,
+        authority: () => desktops?.turn(s.id),
+      },
     );
     const command = (...args) =>
       args.includes("--init-script")

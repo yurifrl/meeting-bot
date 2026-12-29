@@ -68,7 +68,11 @@ test("consecutive voice requests use desktop audio and a lost decoder falls back
   const query = mock(async () => ({ count: 1 }));
   const sent = mock();
   const errors = mock();
-  const speech = transcription("room", errors, sent, query, bridge.transcribe);
+  let active;
+  const speech = transcription("room", errors, sent, query, {
+    desktopSpeech: bridge.transcribe,
+    authority: () => active?.signal,
+  });
   const decoded = (text) => ({
     language: "en",
     segments: [{ text, start: 0, end: 1 }],
@@ -84,6 +88,7 @@ test("consecutive voice requests use desktop audio and a lost decoder falls back
   try {
     await batch(0);
     const desktop = ready();
+    active = desktop;
     desktop.transcribe = mock()
       .mockResolvedValueOnce(decoded("First"))
       .mockResolvedValueOnce(decoded("Second"))
@@ -111,8 +116,10 @@ test("consecutive voice requests use desktop audio and a lost decoder falls back
       ["First", 1000],
       ["Second", 2000],
       ["Fallback", 3000],
-      ["Fallback", 4000],
     ]);
+    // Lost desktops can still contribute audio to the transcript. The
+    // recovered speech must not issue a command under a different owner.
+    expect(query.mock.calls[4].slice(3, 6)).toEqual(["Fallback", "en", 4000]);
     expect(query).toHaveBeenCalledTimes(5);
     expect(errors).not.toHaveBeenCalled();
     expect(meeting).not.toHaveBeenCalled();
@@ -120,6 +127,33 @@ test("consecutive voice requests use desktop audio and a lost decoder falls back
   } finally {
     fallback.mockRestore();
   }
+});
+
+test("speech during active desktop work waits in order and both tasks finish once", async () => {
+  const { bridge, ready, meeting } = setup();
+  const agent = ready();
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  agent.execute.mockImplementationOnce(async () => {
+    started.resolve();
+    return finish.promise;
+  });
+  agent.decide
+    .mockResolvedValueOnce({ tool: "desktop_task", task: "draw" })
+    .mockResolvedValueOnce({ tool: "desktop_task", task: "save it" });
+  const first = bridge.forward("speech", "Hey Folio, draw");
+  await started.promise;
+  const next = bridge.forward("speech", "Folio, save it");
+  await Bun.sleep(0);
+  expect(agent.decide).toHaveBeenCalledTimes(2);
+  expect(agent.execute).toHaveBeenCalledTimes(1);
+  finish.resolve({ status: "done", actions: 2 });
+  await Promise.all([first, next]);
+  expect(agent.execute.mock.calls.map(([event]) => event.task)).toEqual([
+    "draw",
+    "save it",
+  ]);
+  expect(meeting).not.toHaveBeenCalled();
 });
 
 test("cold handoff keeps the request ID and capture time and confirms video before GUI input", async () => {
