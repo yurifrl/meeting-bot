@@ -102,7 +102,14 @@ export function voiceRecorder(panel, send) {
       ]);
       if (clip !== current) return;
       const stream = await devices.getUserMedia({
-        audio: { channelCount: 1 },
+        // Capture a short, unprocessed dictation sample. Call processing can
+        // clip loud syllables and suppress quiet consonants at the end.
+        audio: {
+          channelCount: 1,
+          autoGainControl: false,
+          noiseSuppression: false,
+          echoCancellation: false,
+        },
       });
       // Permission can resolve after Cancel, a tab change or a meeting switch.
       if (clip !== current) return stopTracks(stream);

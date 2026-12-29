@@ -82,6 +82,14 @@ test("a recording stops at the limit and only explicit Send submits once", async
   const mic = setup();
   expect(mic.capture).not.toHaveBeenCalled();
   await mic.button.onclick();
+  expect(mic.capture).toHaveBeenCalledWith({
+    audio: {
+      channelCount: 1,
+      autoGainControl: false,
+      noiseSuppression: false,
+      echoCancellation: false,
+    },
+  });
   mic.push(320128);
   expect(mic.track.stop).toHaveBeenCalledTimes(1);
   expect(mic.send).not.toHaveBeenCalled();

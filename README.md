@@ -30,6 +30,8 @@ Ending the meeting deletes its pod. When Google Meet reports the bot is alone, F
 
 ### Deployment and verification
 
+On Nostos, the server and transcriber use the `folio` database on shared PostgreSQL. The `folio_app` role owns this database. Each process uses up to four connections. External Secrets builds `folio-shared-db` and the PostgreSQL role credential from the same vault password. Keep the chart's bundled Postgres disabled on Nostos.
+
 The [Folio Application](https://github.com/yurifrl/home-systems/blob/main/k8s/applications/folio.yaml) combines this repository's Helm chart with the personal cluster's gateway and External Secrets configuration. The server reads `ADMIN_PASSWORD`, `GOOGLE_ACCOUNT_1_EMAIL` and `GOOGLE_ACCOUNT_1_PASSWORD` from its Secret. The meeting AI and desktop gateway read `OPENROUTER_API_KEY` from the separate `folio-desktops/folio-freefall` Secret. The database uses `DB_PASSWORD` from the same vault item. No account values belong in Git or image builds.
 
 [Publish Folio](.github/workflows/deploy.yml) builds `meeting-bot` and `meeting-desktop` for amd64 and arm64 and pins the pair in [k8s/values.yaml](k8s/values.yaml). The same pin enables the meeting AI with Helm `meetingAIEnabled`. This keeps Argo CD from starting the new service with a legacy image while GitHub builds the first compatible pair. Argo CD tracks main. [Verify Folio on Kubernetes](.github/workflows/verify.yml) runs before publication in an isolated cluster. It checks authentication, desktop rendering, remote text entry, phone sizing and idle deletion.
