@@ -29,6 +29,7 @@ class Model(FakeProvider):
         self.score = score
         self.probability = probability
         self.judgments = []
+        self.evidence = []
 
     async def stream(self, messages, **kwargs):
         provider = super()
@@ -38,6 +39,7 @@ class Model(FakeProvider):
             questions = []
         if questions:
             self.judgments.append(questions[0]["name"])
+            self.evidence.append(json.loads(messages[-1].content))
             provider = FakeProvider(script=json.dumps({"answers": [
                 {**{"name": q["name"], "type": q["type"]},
                  **({"score": self.score} if q["name"] == "risk" else {"probability": self.probability})}
@@ -202,16 +204,34 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(model.judgments.count("step_done"), 1)
         self.assertNotIn("repeat_input", model.judgments)
 
-    async def test_retyping_requires_separate_evidence_even_within_one_turn(self):
+    async def test_completion_check_has_actual_input_in_order(self):
+        model = Model('type "One"\npress ctrl+s\n', 'done "Edited"\n')
+        with patch.object(agent, "run", Display()):
+            await agent.perform("Type One and save", model, agent.Desktop())
+        history = model.evidence[-1]["state"]["recent_input"]
+        self.assertEqual([item["verb"] for item in history], ["type", "press"])
+        self.assertEqual(history[-1]["keys"], ["control", "s"])
+
+    async def test_same_target_replay_stops_before_typing_despite_optimistic_model(self):
+        for replay in ('type "One two\\n"', 'type "One "\ntype "two"'):
+            display = Display()
+            model = Model('type "One two"\npress ctrl+s\n' + replay + '\n', 'done "Edited"\n')
+            with patch.object(agent, "run", display):
+                result = await agent.perform("Type One two once", model, agent.Desktop())
+            self.assertEqual(result, "blocked")
+            self.assertNotIn("repeat_input", model.judgments)
+            self.assertEqual([text for args, text in display.calls if args[0] == "wtype"], ["One two"])
+
+    async def test_new_target_still_requires_a_visual_check_for_repeat_input(self):
         for probability, copies in [(0.1, 1), (0.99, 2)]:
             display = Display()
-            model = Model('type "One"\ntype "One\\n"\n', 'done "Edited"\n', probability=probability)
-            request = "Type One twice" if copies == 2 else "Type One once"
+            model = Model('type "One"\npress tab\ntype "One"\n', 'done "Edited"\n', probability=probability)
+            request = "Type One in both fields" if copies == 2 else "Type One once"
             with patch.object(agent, "run", display):
                 result = await agent.perform(request, model, agent.Desktop())
             self.assertEqual(result == "done", copies == 2)
             self.assertEqual(model.judgments.count("repeat_input"), 1)
-            self.assertEqual(len(display.calls), copies)
+            self.assertEqual(len(display.calls), copies + 1)
 
     async def test_visual_risk_failure_never_grants_input(self):
         for score in [4, "invalid"]:

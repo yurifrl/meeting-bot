@@ -146,12 +146,22 @@ export function desktopBridge({
           report("ready", "Freefall finished the desktop task.", notices.done);
         else if (result?.status === "busy")
           report("busy", "This request didn’t run.", notices.busy);
-        else
-          report(
-            "error",
-            "Could not verify the desktop task.",
-            notices.taskFailed,
-          );
+        else {
+          const reason =
+            result?.status === "blocked"
+              ? "Freefall blocked an input."
+              : result?.status === "timeout"
+                ? "Freefall timed out."
+                : !result
+                  ? "No desktop response."
+                  : "Could not verify the desktop task.";
+          const count = result?.actions;
+          const detail =
+            Number.isSafeInteger(count) && count >= 0
+              ? ` ${count} desktop action${count === 1 ? "" : "s"} recorded.`
+              : "";
+          report("error", reason + detail, notices.taskFailed);
+        }
       })
       .finally(() => {
         queued--;

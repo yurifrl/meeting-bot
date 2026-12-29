@@ -239,6 +239,10 @@ test("only confirmed GUI actions produce a completion notice", async () => {
   ]) {
     agent.execute.mockResolvedValueOnce(result);
     await bridge.forward("speech", "Folio, draw");
+    if (result.status === "blocked")
+      expect(bridge.status.message).toBe(
+        "Freefall blocked an input. 1 desktop action recorded.",
+      );
   }
   expect(notify.mock.calls.map((c) => c[0])).toEqual([
     notices.taskFailed,

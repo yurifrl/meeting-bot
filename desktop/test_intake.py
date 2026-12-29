@@ -12,15 +12,16 @@ from freefall.providers.fake import FakeProvider
 import intake
 
 
-def decision(choice, **extra):
+def decision(choice, work=0, **extra):
     return json.dumps({"answers": [
-        {"name": "meet_action", "type": "choice", "choice": choice, **extra}
+        {"name": "meet_action", "type": "choice", "choice": choice, **extra},
+        {"name": "computer_work", "type": "predicate", "probability": work},
     ]})
 
 
 class IntakeTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.provider = Mock(return_value=FakeProvider(script=decision("desktop_task"), chunk=3))
+        self.provider = Mock(return_value=FakeProvider(script=decision("none", work=1), chunk=3))
 
     async def run_script(self, raw):
         stdin = SimpleNamespace(buffer=io.BytesIO(raw))
@@ -75,14 +76,14 @@ class IntakeTest(unittest.IsolatedAsyncioTestCase):
         for tool in ["share_screen", "stop_sharing", "start_desktop", "leave"]:
             self.provider.return_value = FakeProvider(script=decision(tool, task="injected"))
             self.assertEqual(await self.event("@Folio request"), {"tool": tool})
-        self.provider.return_value = FakeProvider(script=decision("desktop_task", tool="leave"))
+        self.provider.return_value = FakeProvider(script=decision("none", work=1, tool="leave"))
         self.assertEqual(await self.event("@Folio leave"), {"tool": "desktop_task", "task": "leave"})
 
     async def test_combined_request_preserves_original_task_and_separates_state(self):
         task = "Apresente sua tela e escreva um poema."
         context = {"sharing": False, "starting": True}
         self.provider.return_value = FakeProvider(
-            script=decision("share_and_task", tool="leave", task="model rewrite"), chunk=2
+            script=decision("share_screen", work=0.99, tool="leave", task="model rewrite"), chunk=2
         )
         result = await self.event("Hey, Folio, " + task, "speech", context=context)
         self.assertEqual(result, {"tool": "share_and_task", "task": task})
@@ -91,30 +92,53 @@ class IntakeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["text"], task)
         self.assertEqual(payload["state"], {**context, "pending": False})
         self.assertCountEqual(payload["questions"][0]["options"], [
-            "share_screen", "stop_sharing", "start_desktop", "leave", "desktop_task", "share_and_task"
+            "share_screen", "stop_sharing", "start_desktop", "leave", "none"
         ])
 
-    async def test_compound_chat_uses_one_decision_before_and_after_handoff(self):
+    async def test_one_model_call_judges_sharing_and_work_independently(self):
         task = "Sort the table by date, save it and share your screen with this call."
         for starting, pending in [(True, False), (True, True), (False, False)]:
             context = {"sharing": False, "starting": starting, "pending": pending}
-            for choice in ("share_and_task", "desktop_task"):
-                self.provider.return_value = FakeProvider(script=decision(choice))
+            for control, work, expected in [
+                ("share_screen", 0.99, {"tool": "share_and_task", "task": task}),
+                ("share_screen", 0.01, {"tool": "share_screen"}),
+                ("none", 0.99, {"tool": "desktop_task", "task": task}),
+                ("none", 0.01, {}),
+            ]:
+                self.provider.return_value = FakeProvider(script=decision(control, work))
                 result = await self.event("@Folio " + task, context=context)
-                # The model alone grants presentation, even for the same input.
-                self.assertEqual(result, {"tool": choice, "task": task})
+                self.assertEqual(result, expected)
                 (call,) = self.provider.return_value.calls
                 payload = json.loads(call["messages"][-1].content)
                 self.assertEqual(payload["text"], task)
                 self.assertEqual(payload["state"], context)
-                (question,) = payload["questions"]
-                rules = question["instructions"]
-                self.assertLess(rules.index("share_and_task"), rules.index("desktop_task"))
+                self.assertEqual([(q["name"], q["type"]) for q in payload["questions"]],
+                                 [("meet_action", "choice"), ("computer_work", "predicate")])
+
+    async def test_control_never_falls_back_to_computer_work(self):
+        context = {"sharing": False, "starting": True, "pending": True}
+        for tool in ("stop_sharing", "leave", "cancel_pending", "start_desktop"):
+            for probability in (0.5, 1):
+                self.provider.return_value = FakeProvider(script=decision(tool, probability))
+                result = await self.event("@Folio request", context=context)
+                self.assertEqual(result, {"tool": tool})
+
+    async def test_missing_ambiguous_or_invalid_work_never_grants_input(self):
+        context = {"sharing": False, "starting": True, "pending": True}
+        for tool in ("share_screen", "none", "replace_pending"):
+            for probability in (0.21, 0.5, 0.79, 1.1, True, None):
+                self.provider.return_value = FakeProvider(script=decision(tool, probability))
+                self.assertEqual(await self.event("@Folio request", context=context), {"status": "error"})
+        missing = json.loads(decision("share_screen"))["answers"][:1]
+        for reply in [json.dumps({"answers": missing}), decision("replace_pending", 0),
+                      decision("share_and_task", 1), decision("desktop_task", 1)]:
+            self.provider.return_value = FakeProvider(script=reply)
+            self.assertEqual(await self.event("@Folio request", context=context), {"status": "error"})
 
     async def test_context_does_not_authorize_sharing_or_rewrite_a_control(self):
         for sharing, starting in ((True, False), (False, True), (False, False)):
             context = {"sharing": sharing, "starting": starting}
-            self.provider.return_value = FakeProvider(script=decision("desktop_task"))
+            self.provider.return_value = FakeProvider(script=decision("none", work=1))
             result = await self.event("@Folio: Organize these files", context=context)
             self.assertEqual(result, {"tool": "desktop_task", "task": "Organize these files"})
             self.provider.return_value = FakeProvider(script=decision("stop_sharing"))
@@ -124,7 +148,9 @@ class IntakeTest(unittest.IsolatedAsyncioTestCase):
         context = {"sharing": False, "starting": True, "pending": True}
         task = 'Faça isto em vez disso: escreva "Bom dia!".'
         for tool in ("cancel_pending", "replace_pending"):
-            self.provider.return_value = FakeProvider(script=decision(tool, task="injected"))
+            self.provider.return_value = FakeProvider(script=decision(
+                tool, work=1 if tool == "replace_pending" else 0, task="injected"
+            ))
             request = task if tool == "replace_pending" else "Cancele a tarefa que está aguardando."
             result = await self.event("Fólio, " + request, "speech", context=context)
             expected = {"tool": tool}
@@ -162,11 +188,13 @@ class IntakeTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_control_requires_an_unambiguous_decision(self):
         scores = dict.fromkeys(intake.ACTION.options, 0.0)
-        for chance in (0.0, 0.5, 1.0):
-            scores.update(leave=chance, desktop_task=1.0 - chance)
-            self.provider.return_value = FakeProvider(script=decision("leave", probabilities=scores))
-            expected = {"tool": "leave"} if chance == 1.0 else {"status": "error"}
+        for chance in (0.0, 0.5, 0.79, 1.0):
+            scores.update(share_screen=chance, none=1.0 - chance)
+            self.provider.return_value = FakeProvider(script=decision("share_screen", 1, probabilities=scores))
+            expected = {"tool": "share_and_task", "task": "request"} if chance == 1.0 else {"status": "error"}
             self.assertEqual(await self.event("@Folio request"), expected)
+        self.provider.return_value = FakeProvider(script=decision("share_screen", 1, confidence=0.5))
+        self.assertEqual(await self.event("@Folio request"), {"status": "error"})
 
     async def test_missing_provider_and_failures_never_fall_back_to_actions(self):
         self.provider.return_value = None

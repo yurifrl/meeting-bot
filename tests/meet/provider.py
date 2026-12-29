@@ -21,7 +21,7 @@ class Scripted(FakeProvider):
     async def stream(self, messages, **kwargs):
         try:
             payload = json.loads(messages[-1].content)
-            (question,) = payload["questions"]
+            question, *other = payload["questions"]
         except (ValueError, KeyError, TypeError):
             # Only a real desktop planner turn carries both the original
             # request and a frame. Risk and completion checks are separate.
@@ -39,7 +39,11 @@ class Scripted(FakeProvider):
 
         name = question["name"]
         answer = {"name": name, "type": question["type"]}
+        answers = [answer]
         if name == "meet_action":
+            (work,) = other
+            if work["name"] != "computer_work" or work["type"] != "predicate":
+                raise ValueError("Expected independent computer work question")
             choice = {
                 "Share your screen and add Handoff complete to the open document, then save it.": "share_and_task",
                 "Stop presenting.": "stop_sharing",
@@ -52,7 +56,13 @@ class Scripted(FakeProvider):
                 record("unexpected")
                 raise ValueError("Unexpected intake event")
             record(choice)
-            answer["choice"] = choice
+            answer["choice"] = {"share_and_task": "share_screen", "desktop_task": "none"}.get(choice, choice)
+            answers.append({
+                "name": work["name"], "type": work["type"],
+                "probability": 1 if choice in ("share_and_task", "desktop_task") else 0,
+            })
+        elif other:
+            raise ValueError("Unexpected additional question")
         elif name == "vision_ready":
             (frame,) = kwargs["images"]
             if (frame.width, frame.height) != (64, 64) or not frame.jpeg.startswith(b"\xff\xd8"):
@@ -66,7 +76,7 @@ class Scripted(FakeProvider):
             answer["probability"] = 0.99
         else:
             raise ValueError("Unexpected decision")
-        yield json.dumps({"answers": [answer]})
+        yield json.dumps({"answers": answers})
 
 
 def create(model, config):

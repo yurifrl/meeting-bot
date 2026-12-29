@@ -27,7 +27,7 @@ The server waits for a keyframe from `/display` and a positive `/handoff` respon
 
 [Freefall](https://github.com/walidboulanouar/freefall/tree/v0.3.2) handles requests inside this pod. [Intake](intake.py) checks whether the utterance is addressed to Folio. A model selects a meeting tool, passes the original request to the [vision agent](agent.py), or does both when explicitly asked to present and work. The agent uses screenshots and general keyboard and pointer actions. The admin form uses the same vision agent.
 
-After a turn changes the screen, Freefall checks whether the goal is already visible before letting the next turn act. Success requires an action, a visual change and a positive screen check. Typing the same text again within a task requires a separate visual judgment that the request calls for another copy. If the model cannot confirm that, the task stops.
+After a turn changes the screen, Freefall checks the current image alongside recent input from this task before letting the next turn act. Success requires an action, a visual change and a positive screen check. Freefall sends intentional repetitions in the same field together. A separate attempt to retype the same text during a task requires a click or Tab and a visual check for a distinct target. Otherwise the task stops.
 
 Use **Super+Space** to find apps, **Alt+Tab** to switch and **Super+F** for full screen. Manual input interrupts automation. See [model setup and privacy](../meet/README.md#computer-use).
 
