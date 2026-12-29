@@ -1,10 +1,10 @@
-{{/* Balance the browser, speech model and database across eligible hosts.
-     A single-node installation still has one valid scheduling domain. */}}
+{{/* Prefer separate hosts. Never block database recovery when the remaining
+     hosts lack the resources for an even spread. */}}
 {{- define "meeting.spread" -}}
 topologySpreadConstraints:
   - maxSkew: 1
     topologyKey: kubernetes.io/hostname
-    whenUnsatisfiable: DoNotSchedule
+    whenUnsatisfiable: ScheduleAnyway
     nodeTaintsPolicy: Honor
     labelSelector:
       matchExpressions:
