@@ -1,3 +1,3 @@
-image: ghcr.io/yurifrl/meeting-bot:sha-154bdfc4bd96311616f35023ffe686d9c825916c
-desktopImage: ghcr.io/yurifrl/meeting-desktop:sha-154bdfc4bd96311616f35023ffe686d9c825916c
+image: ghcr.io/yurifrl/meeting-bot:sha-a9f5eae7c0ca83f327b4efc4a3cff95c64954a1b
+desktopImage: ghcr.io/yurifrl/meeting-desktop:sha-a9f5eae7c0ca83f327b4efc4a3cff95c64954a1b
 meetingAIEnabled: true
