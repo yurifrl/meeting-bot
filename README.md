@@ -55,6 +55,8 @@ PostgreSQL stores its data inside the single Kubernetes node at `/var/local/foli
 
 ## Other self-hosted workspaces
 
+The Helm chart balances Chromium, Whisper and PostgreSQL across available nodes. Single-node installations can still run all three. Adjust CPU and memory requests and limits under `resources` in [values.yaml](charts/meeting/values.yaml) for your expected concurrency. All active Listener browsers share the server pod’s memory limit.
+
 Build the two images and load them into your test cluster. Set the Helm values `image` and `speechImage` to match. The chart expects a Postgres Secret named `folio-db` with a `url` key. The server initializes the schema. Use a dedicated test database.
 
 ```sh

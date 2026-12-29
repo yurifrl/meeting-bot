@@ -27,6 +27,9 @@ spec:
         {{- end }}
       {{- end }}
     spec:
+      {{- if has $name (list "server" "speech") }}
+      {{- include "meeting.spread" $ | nindent 6 }}
+      {{- end }}
       {{- if $admin }}
       serviceAccountName: {{ $id }}
       automountServiceAccountToken: true
@@ -49,6 +52,10 @@ spec:
         - name: {{ $name }}
           image: {{ ternary (default $.Values.image $.Values.speechImage) $.Values.image (eq $name "speech") | quote }}
           imagePullPolicy: {{ $.Values.imagePullPolicy }}
+          {{- with index $.Values.resources $name }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: {drop: ["ALL"]}

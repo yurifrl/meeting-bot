@@ -54,6 +54,7 @@ spec:
       labels: {app: {{ .Release.Name }}-postgres}
     spec:
       automountServiceAccountToken: false
+      {{- include "meeting.spread" . | nindent 6 }}
       {{- if or .Values.postgres.persistOnNode .Values.postgres.storageClass }}
       volumes:
         - name: postgres-data
@@ -70,6 +71,10 @@ spec:
         - name: postgres
           image: postgres:18
           imagePullPolicy: {{ .Values.imagePullPolicy }}
+          {{- with .Values.resources.postgres }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           {{- if or .Values.postgres.persistOnNode .Values.postgres.storageClass }}
           volumeMounts:
             - name: postgres-data
