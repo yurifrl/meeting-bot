@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>CI participant</title>
+<section>
+  <div data-message-id="old">
+    <div jsname="dTKtvb">@folio join meeting</div>
+  </div>
+  <textarea data-panel-focus-target></textarea>
+</section>
+<script>
+  // Like Meet, the sender's row has no author label. The Pin button repeats
+  // the message ID. Only a real local Enter key dispatch posts a new row.
+  const field = document.querySelector("textarea");
+  field.onkeydown = (event) => {
+    if (!event.isTrusted || event.key !== "Enter") return;
+    event.preventDefault();
+    const row = document.createElement("div");
+    row.dataset.messageId = "initial";
+    row.innerHTML =
+      '<div jsname="dTKtvb"></div><button data-message-id="initial">Pin</button>';
+    row.firstElementChild.textContent = field.value;
+    field.before(row);
+    field.value = "";
+  };
+</script>

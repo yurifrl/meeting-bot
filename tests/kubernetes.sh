@@ -168,7 +168,7 @@ kubectl -n folio-desktops wait --for=delete "$pod" --timeout=140s
 # pages with no model key and no admin viewer. No GUI should start on join.
 listener=(kubectl -n folio exec -i deployment/folio-server -c server --)
 mkdir meet
-cp "$GITHUB_WORKSPACE"/tests/meet/{call.html,chrome,command.wav,voice.wav,server.js} meet/
+cp "$GITHUB_WORKSPACE"/tests/meet/{call.html,participant.html,chrome,command.wav,voice.wav,server.js} meet/
 CGO_ENABLED=0 go build -C "$GITHUB_WORKSPACE/lab/relay" -o "$PWD/meet/relay" .
 openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=localhost \
   -keyout meet/key.pem -out meet/cert.pem -days 1 2>/dev/null
@@ -182,10 +182,37 @@ curl --cacert cert.pem -fsS -c cookies -H "Origin: $url" --data-urlencode "passw
 api() {
   curl --cacert cert.pem -fsS -b cookies -H "Origin: $url" -H 'X-Studio: 1' "$@"
 }
-# Pair under admin, then invite from the extension origin without admin cookies.
-# No Listener is present in this room until the invitation is accepted.
+# Install the exact ZIP offered to signed-in admins. Use a separate Chromium
+# session inside Kind with the same loopback-only routing as the Listener.
 pair='{"op":"pair"}'
 [[ "$(curl --cacert cert.pem -sS -o /dev/null -w '%{http_code}' -H "Origin: $url" -H 'X-Studio: 1' --json "$pair" "$url/invitation-devices")" == 401 ]]
+api "$url/folio-extension.zip" | "${listener[@]}" sh -ec '
+  cat > /tmp/meet/extension.zip
+  python -m zipfile -e /tmp/meet/extension.zip /tmp/meet/extension
+'
+participant() {
+  "${listener[@]}" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/bun AGENT_BROWSER_NO_VERSION_CHECK=1 \
+    agent-browser --session ci-participant "$@"
+}
+participant --executable-path /tmp/meet/chrome --extension /tmp/meet/extension \
+  --args '--headless=new,--no-sandbox,--disable-dev-shm-usage' open https://folio.syscd.space/login
+participant wait 'input[type=password]'
+# Keep the disposable password off the kubectl command line and out of logs.
+printf '[["fill","input[type=password]","%s"],["click","button"]]' "$password" | \
+  participant batch --bail --json --omit-command >/dev/null 2>&1
+participant wait --url 'https://folio.syscd.space/'
+participant open https://folio.syscd.space/invitations
+participant wait '#pairBrowser:enabled'
+participant click '#pairBrowser'
+participant wait --fn 'document.querySelector("output").textContent.startsWith("Paired")'
+participant open 'https://meet.google.com/aaa-bbbb-ccc?participant=1'
+participant fill 'textarea[data-panel-focus-target]' '@folio join meeting'
+participant press Enter
+participant wait --fn 'document.querySelector("[role=status]")?.textContent.startsWith("Invitation sent")'
+participant close
+echo "The packaged Chrome extension paired and invited Folio from a trusted Enter in Meet chat."
+
+# A different paired browser cannot replay the same event, even after leave.
 device=$(api --json "$pair" "$url/invitation-devices" | jq -er .token)
 echo "::add-mask::$device"
 invite() {
@@ -194,7 +221,6 @@ invite() {
   curl --cacert cert.pem -sS -H 'Origin: chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \
     -H "Authorization: Bearer $device" --json "$data" "$url/meet-invite" | jq -er .state
 }
-[[ "$(invite)" == requested ]]
 [[ "$(invite)" == duplicate ]]
 meeting=$(api "$url/meetings" | jq -er 'select(length == 2) | .[0].id')
 pod="pod/folio-$meeting"

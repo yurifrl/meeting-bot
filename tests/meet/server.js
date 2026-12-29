@@ -1,5 +1,6 @@
 // Loopback stand-in for the external pages in the disposable CI pod.
-// No forms or credential handling. The buttons advance through dummy states.
+// The Google pages use dummy states. The participant pairs with the real
+// Folio server in this pod using the disposable Kind admin account.
 import { notices } from "/app/meet/freefall.js";
 
 if (process.env.GOOGLE_ACCOUNT_1_EMAIL !== "listener@example.invalid")
@@ -10,12 +11,49 @@ const html = (body) =>
   new Response(body, { headers: { "Content-Type": "text/html" } });
 let missingKeyNotices = 0;
 
+// The packaged extension expects its own HTTPS origin. Translate only the
+// first-party origin to Kind's ingress, keeping the worker's Origin intact.
+async function admin(req, path) {
+  if (path === "/") return html("CI admin");
+  if (
+    ![
+      "/login",
+      "/invitations",
+      "/invitations.js",
+      "/invitation-devices",
+      "/meet-invite",
+    ].includes(path)
+  )
+    return new Response(null, { status: 404 });
+  if (path === "/meet-invite" && req.headers.has("cookie"))
+    return new Response(null, { status: 403 });
+  const headers = new Headers({ host: "localhost:8443" });
+  for (const name of [
+    "origin",
+    "cookie",
+    "content-type",
+    "authorization",
+    "x-studio",
+  ]) {
+    if (req.headers.has(name)) headers.set(name, req.headers.get(name));
+  }
+  if (headers.get("origin") === "https://folio.syscd.space")
+    headers.set("origin", "https://localhost:8443");
+  return fetch("http://127.0.0.1:4781" + path, {
+    method: req.method,
+    headers,
+    body: req.method === "POST" ? await req.arrayBuffer() : undefined,
+    redirect: "manual",
+  });
+}
+
 Bun.serve({
   hostname: "127.0.0.1",
   port: 9443,
   tls: { cert: file("cert.pem"), key: file("key.pem") },
   async fetch(req) {
-    const { hostname, pathname } = new URL(req.url);
+    const { hostname, pathname, search } = new URL(req.url);
+    if (hostname === "folio.syscd.space") return admin(req, pathname);
     if (hostname === "accounts.google.com")
       return html(`
         <div id="first"><input id="identifierId">
@@ -26,6 +64,8 @@ Bun.serve({
         </div>`);
     if (hostname === "myaccount.google.com") return html("CI Listener");
     if (hostname === "meet.google.com") {
+      if (pathname === "/aaa-bbbb-ccc" && search === "?participant=1")
+        return new Response(file("participant.html"));
       if (pathname === "/aaa-bbbb-ccc" || pathname === "/ddd-eeee-fff")
         return new Response(file("call.html"));
       if (pathname === "/command.wav") return new Response(file("command.wav"));
