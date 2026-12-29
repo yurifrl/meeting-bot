@@ -525,6 +525,56 @@ async function provisioned(request) {
 }
 
 const slowRead = new DOMException("slow read", "TimeoutError");
+test("a pending Meet voice request survives slow pod lists and runs exactly once after handoff", async () => {
+  const jobs = [];
+  const { pool, pods, list, creates } = setup(async (_, path, body) => {
+    if (path === "handoff") return { ready: true };
+    if (path === "tasks") {
+      jobs.push(body.task);
+      return { status: "done", actions: 1 };
+    }
+    return configured;
+  });
+  const task = "Find the weekly report";
+  const starting = Promise.withResolvers();
+  const session = { id, admitted: true, notify: () => starting.resolve() };
+  installTools(session, "abc-defg-hij", mock(), pool, async () => ({
+    tool: "desktop_task",
+    task,
+  }));
+  try {
+    const pending = session.forward("speech", "Hey Folio, " + task);
+    await starting.promise;
+    await pool.reconcile();
+    const turn = pool.turn(id);
+    list.mockRejectedValueOnce(slowRead).mockRejectedValueOnce(slowRead);
+    await pool.reconcile();
+    expect(turn.aborted).toBe(false);
+    expect(pool.agent(id)).toBeUndefined();
+    expect(pool.upgrade(id, {}, {}, () => true).status).toBe(403);
+    expect(jobs).toEqual([]);
+    pods.get("folio-" + id).status = readyPod;
+    await pool.reconcile();
+    await pending;
+    expect(creates()).toBe(1);
+    expect(jobs).toEqual([task]);
+  } finally {
+    session.freefall.close();
+  }
+});
+
+test("a stop still cancels a never-connected desktop during a pod list outage", async () => {
+  const { pool, list } = setup();
+  await pool.start(id, true);
+  const turn = pool.turn(id);
+  list.mockRejectedValueOnce(slowRead).mockRejectedValueOnce(slowRead);
+  await pool.reconcile();
+  expect(turn.aborted).toBe(false);
+  await pool.stop(id);
+  expect(turn.aborted).toBe(true);
+  expect(pool.state(id)).toBe("stopped");
+});
+
 async function streaming() {
   const request = mock(async (_, path) =>
     path === "handoff" ? { ready: true } : configured,

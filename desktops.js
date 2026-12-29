@@ -329,6 +329,9 @@ export function desktopPool(
         if (retry.name !== "TimeoutError") throw retry;
         console.error("Desktop pod list timed out twice");
         for (const entry of desired.values()) {
+          // A waiting Meet has no endpoint or lease to revoke. Keep its
+          // original request and deadline until we can observe the pod.
+          if (entry.meet && !entry.connected) continue;
           entry.state = "checking";
           if (!entry.meet || !entry.presenter?.received) expire(entry);
           else if (!entry.grace) {
