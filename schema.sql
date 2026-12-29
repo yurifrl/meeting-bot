@@ -7,9 +7,23 @@ create table if not exists meet_links(
  meeting uuid primary key references meetings on delete cascade,
  code text not null check(code ~ '^[a-z]{3}-[a-z]{4}-[a-z]{3}$')
 );
+create table if not exists meet_chat(
+ meeting uuid references meet_links on delete cascade, event text,
+ speaker text not null, body text not null, ms bigint not null, bot boolean not null,
+ primary key(meeting,event)
+);
 create table if not exists segments(
  meeting uuid references meetings, event text, speaker text not null, body text not null, lang text, ms bigint not null,
  primary key(meeting,event)
+);
+-- A paired browser may invite the Listener. It has no admin privileges.
+create table if not exists invite_devices(
+ digest text primary key, expires timestamptz not null
+);
+create table if not exists meet_invites(
+ code text not null, event text not null,
+ meeting uuid references meetings on delete cascade,
+ primary key(code,event)
 );
 create table if not exists documents(
  meeting uuid references meetings, kind text check(kind in ('notes','canvas')), content jsonb not null, revision int default 0,

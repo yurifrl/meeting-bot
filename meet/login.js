@@ -51,8 +51,19 @@ export async function login(s, browser, evaluate, email, password) {
   await browser(...launch);
   const deadline = Date.now() + 60000;
   let expected = "email";
+  let failures = 0;
   while (!s.stopped && Date.now() < deadline) {
-    const stage = await evaluate(`(${loginPage})()`);
+    // Google can navigate while inspecting the form. Never replay a field
+    // submission whose result is uncertain.
+    let stage;
+    try {
+      stage = await evaluate(`(${loginPage})()`);
+      failures = 0;
+    } catch (error) {
+      if (++failures >= 3) throw error;
+      await Bun.sleep(500);
+      continue;
+    }
     if (stage === "blocked") break;
     if (stage === "signed-in") return expected === "signed-in";
     if (stage === expected) {

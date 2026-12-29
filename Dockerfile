@@ -19,6 +19,8 @@ COPY --from=tools /usr/local/bin/bun /usr/local/bin/agent-browser /usr/local/bin
 COPY *.js schema.sql package.json ./
 COPY meet ./meet
 COPY web ./web
+COPY extension ./extension
+RUN bun extension/build.js /tmp/folio-extension && cd /tmp/folio-extension && python -m zipfile -c /app/web/folio-extension.zip manifest.json worker.js content.js pair.js
 COPY lab/peer.js lab/room.html ./lab/
 ENV BIND=0.0.0.0 HOME=/home/bun
 USER 1000:1000

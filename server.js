@@ -1,4 +1,10 @@
 import { meetCode } from "./meet/session.js";
+import {
+  activeRoom,
+  inviteService,
+  meetingLock,
+  pairBrowser,
+} from "./meet/invite-service.js";
 import { adminAccess } from "./admin.js";
 import { desktopPool, desktopSockets, kubernetesPods } from "./desktops.js";
 import {
@@ -30,6 +36,18 @@ const desktops =
 const hasGoogle = !!(
   process.env.GOOGLE_ACCOUNT_1_EMAIL && process.env.GOOGLE_ACCOUNT_1_PASSWORD
 );
+const lock = meetingLock();
+const invite =
+  admin &&
+  desktops &&
+  inviteService({
+    db,
+    origin,
+    status,
+    lock,
+    enabled: () => hasGoogle && status("").enabled,
+    connect: (room) => connect(room, desktops),
+  });
 if (desktops) {
   await desktops.reconcile();
   setInterval(desktops.reconcile, 5000).unref();
@@ -43,6 +61,8 @@ async function route(req, tailnet, server) {
   const url = new URL(req.url),
     path = url.pathname;
   let session;
+  if (invite && path === "/meet-invite" && req.method === "POST")
+    return invite(req);
   if (admin) {
     session = await admin(req);
     if (session instanceof Response) return session;
@@ -80,6 +100,24 @@ async function route(req, tailnet, server) {
     return new Response(Bun.file("web/desktop.js"), {
       headers: { "Cache-Control": "no-store" },
     });
+  if (
+    invite &&
+    req.method === "GET" &&
+    ["/invitations", "/invitations.js", "/folio-extension.zip"].includes(path)
+  ) {
+    const headers = {
+      "Cache-Control": "no-store",
+      "Content-Security-Policy":
+        "default-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+    };
+    if (path === "/folio-extension.zip")
+      headers["Content-Disposition"] =
+        'attachment; filename="folio-extension.zip"';
+    return new Response(
+      Bun.file(path === "/invitations" ? "web/invitations.html" : "web" + path),
+      { headers },
+    );
+  }
   if (["/", "/app.js", "/style.css"].includes(path))
     return new Response(
       Bun.file("web" + (path === "/" ? "/index.html" : path)),
@@ -100,6 +138,8 @@ async function route(req, tailnet, server) {
         req.headers.get("origin") !== url.origin))
   )
     return error("Invalid origin", 403);
+  if (invite && path === "/invitation-devices" && req.method === "POST")
+    return pairBrowser(db, (await req.json()).op);
   if (path === "/runtime")
     return json({
       localCalls: status("").enabled,
@@ -123,20 +163,27 @@ async function route(req, tailnet, server) {
       );
     if (code && (!status("").enabled || (admin && !hasGoogle)))
       return error("Google Meet is disabled on this server", 409);
-    const id = await create(title, code);
-    // The Listener needs no desktop for admission, chat or transcription.
-    if (desktops && !code) void desktops.start(id, false);
-    if ((code || (live && !desktops)) && status(id).enabled)
-      await connect(
-        {
-          id,
-          created: Date.now(),
-          code,
-          source: "local",
-        },
-        desktops,
-      ).catch(console.error);
-    return json(id);
+    const join = async () => {
+      if (code && admin) {
+        const room = await activeRoom(db, code, status);
+        if (room) return json(room.id);
+      }
+      const id = await create(title, code);
+      // The Listener needs no desktop for admission, chat or transcription.
+      if (desktops && !code) void desktops.start(id, false);
+      if ((code || (live && !desktops)) && status(id).enabled)
+        await connect(
+          {
+            id,
+            created: Date.now(),
+            code,
+            source: "local",
+          },
+          desktops,
+        ).catch(console.error);
+      return json(id);
+    };
+    return code ? lock(code, join) : join();
   }
   const [, id, op] = path.split("/");
   if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id))
@@ -170,15 +217,23 @@ async function route(req, tailnet, server) {
     const segments =
       await db`select * from segments where meeting=${id} order by ms,event`;
     const docs = await db`select * from documents where meeting=${id}`;
-    return json({
-      ...m,
-      code: undefined,
-      googleMeet: !!m.code,
-      segments,
-      docs: Object.fromEntries(docs.map((d) => [d.kind, d])),
-      connection: status(id),
-      desktop: desktops?.state(id),
-    });
+    const chat =
+      session && m.code
+        ? await db`select event,speaker,body,ms,bot from meet_chat where meeting=${id} order by ms,event`
+        : undefined;
+    return json(
+      {
+        ...m,
+        code: undefined,
+        googleMeet: !!m.code,
+        segments,
+        chat,
+        docs: Object.fromEntries(docs.map((d) => [d.kind, d])),
+        connection: status(id),
+        desktop: desktops?.state(id),
+      },
+      { headers: { "Cache-Control": "no-store" } },
+    );
   }
   if (req.method !== "POST") return error("Method", 405);
   if (m.closed) return error("Session ended", 409);
@@ -213,12 +268,21 @@ async function route(req, tailnet, server) {
       void desktops.start(id, !!m.code);
       return json(true);
     case "connect":
-    case "retry":
+    case "retry": {
       if (desktops && (!m.code || !hasGoogle))
         return error("Meet is unavailable", 409);
-      if (op === "retry") await disconnect(id);
-      await connect(m, desktops);
-      return json(true);
+      const reconnect = async () => {
+        if (m.code) {
+          const room = await activeRoom(db, m.code, status);
+          if (room && room.id !== id)
+            return error("Folio is already connecting or in this Meet", 409);
+        }
+        if (op === "retry") await disconnect(id);
+        await connect(m, desktops);
+        return json(true);
+      };
+      return m.code ? lock(m.code, reconnect) : reconnect();
+    }
     case "caller": {
       const grant = access(id);
       if (!grant) return error("Desktop unavailable", 409);

@@ -12,17 +12,27 @@ export const db = process.env.STUDIO_DB
 export const clock =
   "elapsed + coalesce(floor(extract(epoch from (now()-playing))*1000)::integer,0)";
 export async function create(title, code) {
-  return db.begin(async (tx) => {
-    const [{ id }] =
-      await tx`insert into meetings(title,source,elapsed) values(${title},'local',0) returning id`;
-    if (code)
-      await tx`insert into meet_links(meeting,code) values(${id},${code})`;
-    await tx`insert into documents(meeting,kind,content) values(${id},'notes','""'),(${id},'canvas','[]')`;
-    return id;
-  });
+  return db.begin((tx) => createIn(tx, title, code));
+}
+export async function createIn(tx, title, code) {
+  const [{ id }] =
+    await tx`insert into meetings(title,source,elapsed) values(${title},'local',0) returning id`;
+  if (code)
+    await tx`insert into meet_links(meeting,code) values(${id},${code})`;
+  await tx`insert into documents(meeting,kind,content) values(${id},'notes','""'),(${id},'canvas','[]')`;
+  return id;
 }
 export async function append(q, id, event, speaker, body, lang, ms) {
-  const result = await q`insert into segments select id,${event},${speaker},${body},${lang},${ms} from meetings where id=${id} and not closed on conflict do nothing`;
+  const result =
+    await q`insert into segments select id,${event},${speaker},${body},${lang},${ms} from meetings where id=${id} and not closed on conflict do nothing`;
+  return result.count;
+}
+
+export async function appendChat(q, id, { event, speaker, body, ms, bot }) {
+  const result =
+    await q`insert into meet_chat(meeting,event,speaker,body,ms,bot)
+    select id,${event},${speaker},${body},${ms},${bot} from meetings
+    where id=${id} and not closed on conflict do nothing`;
   return result.count;
 }
 

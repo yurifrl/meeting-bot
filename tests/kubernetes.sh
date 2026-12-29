@@ -168,7 +168,7 @@ kubectl -n folio-desktops wait --for=delete "$pod" --timeout=140s
 # pages with no model key and no admin viewer. No GUI should start on join.
 listener=(kubectl -n folio exec -i deployment/folio-server -c server --)
 mkdir meet
-cp "$GITHUB_WORKSPACE"/tests/meet/{call.html,chrome,command.wav,server.js} meet/
+cp "$GITHUB_WORKSPACE"/tests/meet/{call.html,chrome,command.wav,voice.wav,server.js} meet/
 CGO_ENABLED=0 go build -C "$GITHUB_WORKSPACE/lab/relay" -o "$PWD/meet/relay" .
 openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=localhost \
   -keyout meet/key.pem -out meet/cert.pem -days 1 2>/dev/null
@@ -182,7 +182,21 @@ curl --cacert cert.pem -fsS -c cookies -H "Origin: $url" --data-urlencode "passw
 api() {
   curl --cacert cert.pem -fsS -b cookies -H "Origin: $url" -H 'X-Studio: 1' "$@"
 }
-meeting=$(api --json '{"title":"CI speech","link":"https://meet.google.com/aaa-bbbb-ccc"}' "$url/meetings" | jq -er .)
+# Pair under admin, then invite from the extension origin without admin cookies.
+# No Listener is present in this room until the invitation is accepted.
+pair='{"op":"pair"}'
+[[ "$(curl --cacert cert.pem -sS -o /dev/null -w '%{http_code}' -H "Origin: $url" -H 'X-Studio: 1' --json "$pair" "$url/invitation-devices")" == 401 ]]
+device=$(api --json "$pair" "$url/invitation-devices" | jq -er .token)
+echo "::add-mask::$device"
+invite() {
+  local data
+  data=$(jq -nc '{code:"aaa-bbbb-ccc",event:"initial",body:"@folio join meeting",sent:(now*1000|floor)}')
+  curl --cacert cert.pem -sS -H 'Origin: chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \
+    -H "Authorization: Bearer $device" --json "$data" "$url/meet-invite" | jq -er .state
+}
+[[ "$(invite)" == requested ]]
+[[ "$(invite)" == duplicate ]]
+meeting=$(api "$url/meetings" | jq -er 'select(length == 2) | .[0].id')
 pod="pod/folio-$meeting"
 phase() {
   printf '%s' "$1" | "${listener[@]}" sh -c 'cat > /tmp/meet/phase'
@@ -198,8 +212,20 @@ wait_for_call() {
     if jq -e '.connection.active == false' <<<"$call" >/dev/null; then break; fi
     sleep 1
   done
-  jq '{connection,desktop,segments}' <<<"$call"
+  jq '{connection,desktop,segments,chat}' <<<"$call"
   return 1
+}
+check_chat_ui() {
+  local expected
+  expected=$(jq -c '.chat | map([.event,.speaker,.body,.bot])' <<<"$call")
+  agent-browser wait '#chatPanel:not([hidden])'
+  agent-browser wait --fn "(() => {
+    const rows = Array.from(document.querySelectorAll('#chat > div'), row => [
+      row.dataset.event, row.querySelector('bdi').innerText, row.querySelector('p').innerText,
+      row.hasAttribute('data-bot') && row.querySelector('small')?.innerText === 'Bot'
+    ]);
+    return JSON.stringify(rows) === JSON.stringify($expected);
+  })()" --timeout 15000
 }
 check_audio() {
   wait_for_call ".connection.admitted and (.segments | length >= $1)"
@@ -218,8 +244,19 @@ phase rtc
 check_audio 2
 echo "Whisper separately saved the incoming WebRTC track without starting the graphical session"
 
+phase invite
+wait_for_call '(.chat | length) >= 5'
+jq -e '(.chat | map([.event,.speaker,.body,.bot])) == [
+  ["initial","Inviting participant","@folio join meeting",false],
+  ["outgoing-1","Folio","Folio · I’ve joined. I’m listening and transcribing.",true],
+  ["greeting","João","Olá, Ana!",false],
+  ["invite","Ana","@Folio join meeting",false],
+  ["outgoing-2","Folio","Folio · I’ve joined. I’m listening and transcribing.",true]
+] and .desktop == "stopped"' <<<"$call"
+[[ "$(curl --cacert cert.pem -sS -o /dev/null -w '%{http_code}' "$url/$meeting")" == 401 ]]
 open_admin
 agent-browser set viewport 1440 1040
+check_chat_ui
 agent-browser wait '#startDesktop:not([hidden]):enabled'
 agent-browser wait '#shareScreen:enabled'
 agent-browser wait --fn 'document.querySelector("#desktop").hidden && !document.querySelector("#desktop").hasAttribute("src")'
@@ -260,6 +297,11 @@ tool leave
 wait_for_call '.connection | .active == false and .state == "Disconnected" and .freefall.owner == "none" and .leaveReason == "Left Meet on request"'
 kubectl -n folio-desktops wait --for=delete "$pod" --timeout=60s
 echo "The Listener stopped the video, left and removed the meeting pod"
+[[ "$(invite)" == duplicate ]]
+api --json '{"op":"revoke"}' "$url/invitation-devices" | jq -e '.state == "revoked"'
+[[ "$(invite)" == pair ]]
+api "$url/meetings" | jq -e 'length == 2'
+echo "The invitation started exactly one Listener. Replays after leaving and revoked pairings were rejected."
 
 # Only the Kind image recognizes this sentinel. The Deployment picks up the
 # optional key on restart. The next on-demand desktop receives it on creation.
@@ -291,8 +333,32 @@ presented=$("${listener[@]}" cat /tmp/meet/presented)
 desktop_trace | jq -se --argjson live "$presented" '
   map(.event) == ["vision_ready","share_and_task","plan","verify"] and .[1].at <= $live and .[2].at >= $live'
 kubectl -n folio-desktops exec "$pod" -c desktop -- sh -ec \
-  'test "$(grep -cx "Handoff complete" "$HOME/Meeting notes.txt")" = 1'
+  'test "$(grep -cx "Handoff complete" "$HOME/Meeting notes.txt")" = 1
+   ! grep -q "Blue Ocean" "$HOME/Meeting notes.txt"'
 echo "The meeting AI requested sharing once. Meet received video before Freefall edited and saved the note."
+
+# Play the synthetic voice recording with the admin browser closed and no caption region.
+# Wait for each saved echo, since /notice is written before the next chat poll.
+wait_for_call '(.chat | length) >= 5'
+jq -e '(.chat | map([.speaker,.body,.bot])) == [
+  ["Ana","@Folio: Share your screen and add Handoff complete to the open document, then save it.",false],
+  ["Folio","Folio · Starting the desktop. I’ll let you know when it’s ready.",true],
+  ["Folio","Folio · The desktop is ready.",true],
+  ["Folio","Folio · I’m sharing the desktop.",true],
+  ["Folio","Folio · I finished the desktop task.",true]
+]' <<<"$call"
+phase voice
+wait_for_call '(.segments | length) >= 2 and (.chat | length) >= 6'
+jq -e '(.connection.freefall.owner == "desktop") and (.connection.presentation.state == "sharing")
+  and (.segments | all(.speaker == "Google Meet" and .lang == "en" and (.event | fromjson | .[0] == "Google Meet")))
+  and (.segments[1:] | map(.body) | join(" ") | test("^hey,? f[oó]lio[,:.!?]? please write blue ocean and save[.!?]?$"; "i"))
+  and (.chat | length == 6 and .[5].bot and .[5].speaker == "Folio" and .[5].body == .[4].body
+    and .[5].event != .[4].event)' <<<"$call"
+desktop_trace | jq -se 'map(.event) == ["vision_ready","share_and_task","plan","verify","desktop_task","voice_plan","verify"]'
+kubectl -n folio-desktops exec "$pod" -c desktop -- sh -ec '
+  test "$(grep -cx "Blue Ocean" "$HOME/Meeting notes.txt")" = 1
+  test "$(grep -cx "Handoff complete" "$HOME/Meeting notes.txt")" = 1'
+echo "Whisper heard Hey Folio and Freefall saved the independent spoken edit once."
 
 phase evidence
 wait_for_marker captured
@@ -300,6 +366,7 @@ wait_for_marker captured
 open_admin
 agent-browser set viewport 1440 1040
 agent-browser wait --fn 'document.querySelector("#desktop")?.contentDocument?.querySelector("canvas[data-live]") && !document.querySelector("#stopSharing").hidden' --timeout 45000
+check_chat_ui
 agent-browser screenshot "$RUNNER_TEMP/folio-handoff-1440x1040.png"
 agent-browser close
 
@@ -317,7 +384,7 @@ kubectl -n folio-desktops exec "$pod" -c gateway -- timeout 30s sh -ec '
   read -r marker
   [[ "$marker" == watching ]]
   phase leave
-  jq -se 'map(.event) == ["vision_ready","share_and_task","plan","verify","stop_sharing","leave"]'
+  jq -se 'map(.event) == ["vision_ready","share_and_task","plan","verify","desktop_task","voice_plan","verify","stop_sharing","leave"]'
 }
 wait_for_call '.connection | .active == false and .state == "Disconnected" and .freefall.owner == "none" and .leaveReason == "Left Meet on request"'
 kubectl -n folio-desktops wait --for=delete "$pod" --timeout=60s

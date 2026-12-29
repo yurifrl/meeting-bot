@@ -5,6 +5,8 @@ import time
 
 from freefall.providers.fake import FakeProvider
 
+VOICE_TASK = "please write blue ocean and save"
+
 
 def record(event):
     # Keep timings and control names only, never prompts, keys or screen data.
@@ -14,10 +16,7 @@ def record(event):
 
 class Scripted(FakeProvider):
     def __init__(self):
-        super().__init__(script=[
-            'press ctrl+end\npress return\ntype "Handoff complete"\npress ctrl+s\n',
-            'done "Saved"\n',
-        ], chunk=5)
+        super().__init__(script=['done "Saved"\n'], chunk=5)
 
     async def stream(self, messages, **kwargs):
         try:
@@ -26,10 +25,14 @@ class Scripted(FakeProvider):
         except (ValueError, KeyError, TypeError):
             # Only a real desktop planner turn carries both the original
             # request and a frame. Risk and completion checks are separate.
-            if not kwargs.get("images") or not any("Handoff complete" in m.content for m in messages):
+            text = " ".join(m.content for m in messages)
+            voice = VOICE_TASK in text.casefold()
+            if not kwargs.get("images") or not (voice or "Handoff complete" in text):
                 raise ValueError("Missing original task or screenshot")
             if not self.calls:
-                record("plan")
+                record("voice_plan" if voice else "plan")
+                line = "Blue Ocean" if voice else "Handoff complete"
+                self.scripts.insert(0, f'press ctrl+end\npress return\ntype "{line}"\npress ctrl+s\n')
             async for chunk in super().stream(messages, **kwargs):
                 yield chunk
             return
@@ -42,7 +45,9 @@ class Scripted(FakeProvider):
                 "Stop presenting.": "stop_sharing",
                 "Leave this call.": "leave",
             }.get(payload["text"])
-            expected = {"sharing": choice == "stop_sharing", "starting": False, "pending": False}
+            if payload["text"].casefold().rstrip(".!?") == VOICE_TASK:
+                choice = "desktop_task"
+            expected = {"sharing": choice in ("desktop_task", "stop_sharing"), "starting": False, "pending": False}
             if not choice or kwargs.get("images") or payload["state"] != expected:
                 record("unexpected")
                 raise ValueError("Unexpected intake event")

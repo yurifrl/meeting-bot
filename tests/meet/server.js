@@ -29,6 +29,7 @@ Bun.serve({
       if (pathname === "/aaa-bbbb-ccc" || pathname === "/ddd-eeee-fff")
         return new Response(file("call.html"));
       if (pathname === "/command.wav") return new Response(file("command.wav"));
+      if (pathname === "/voice.wav") return new Response(file("voice.wav"));
       if (
         req.method === "POST" &&
         ["/stopped", "/presented", "/ended"].includes(pathname)

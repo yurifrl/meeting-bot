@@ -10,6 +10,12 @@ The [TailRemote desktop](desktop/README.md) opens in the admin page. Its headles
 
 ### Use Folio inside Google Meet
 
+To invite Folio from Meet chat, open [Meet invitations](https://folio.syscd.space/invitations) on the tailnet. Download and extract the extension, open `chrome://extensions`, enable Developer mode and choose **Load unpacked**. Select the extracted folder. Reload the invitations page, click **Pair this browser** and reopen your Meet tab. Send `@folio join meeting` in that tab. Admit Folio if Google prompts you.
+
+Only the inviting browser needs pairing. A Listener outside a call cannot read its chat. The extension waits for you to send the invitation and for Meet to show it in chat. It sends Folio the room code, invitation text, message ID and timestamp. The pairing grants permission to request admission for 30 days. Revoke all paired browsers from the invitations page. Developers can build the same unpacked extension with `bun --no-env-file extension/build.js`.
+
+Tell participants before inviting Folio. Once admitted, Folio saves the invitation, new chat messages and its replies in the meeting’s **Chat** section in admin. Chat history from before admission is excluded. A fresh invitation can bring Folio back after it leaves.
+
 Once the Listener is admitted, say “Hey Folio” followed by a request, or send `@Folio` followed by a request in Meet chat. Use your own words. Ask it to sort a list in the open document, present its screen, stop presenting or leave the meeting. The admin page can stay closed.
 
 **Meet requests need a model key.** Without one, you can still transcribe speech, control the desktop manually and use the admin meeting buttons. OpenSky and DeskDive stay off. The Freefall switch is shared by viewers. The admin task field uses the same desktop agent. Read [setup, limitations and privacy](meet/README.md) before enabling model use.

@@ -1,4 +1,5 @@
 <!doctype html>
+<meta charset="utf-8" />
 <title>Folio test call</title>
 <button aria-label="Leave call">Leave</button>
 <button aria-label="People">2</button>
@@ -17,7 +18,11 @@
      The recording has no wake word. It must never launch an app.
      espeak-ng -v en-us -s 128 -w full.wav 'Hey Folio, open a browser.'
      ffmpeg -ss 1.1 -i full.wav -ar 16000 -ac 1 -map_metadata -1 -bitexact command.wav -->
-<audio src="/command.wav" preload="auto"></audio>
+<audio id="command" src="/command.wav" preload="auto"></audio>
+<!-- Addressed speech is played only after the first saved edit.
+     say -v Samantha -r 159 -o voice.aiff 'Hey Folio, please write Blue Ocean and save.'
+     ffmpeg -i voice.aiff -ar 16000 -ac 1 -map_metadata -1 -bitexact voice.wav -->
+<audio id="voice" src="/voice.wav" preload="auto"></audio>
 <script>
   const chat = document.querySelector("#chat");
   const panel = document.querySelector("section");
@@ -25,15 +30,17 @@
   const send = panel.querySelector("button");
   const handoff = location.pathname === "/ddd-eeee-fff";
   const requests = {
+    invite: "@Folio join meeting",
     request: "@Folio open a browser",
     handoff:
       "@Folio: Share your screen and add Handoff complete to the open document, then save it.",
     stop: "@Folio, Stop presenting.",
     leave: "@Folio Leave this call.",
   };
-  function message(id, text) {
+  function message(id, text, sender = "Ana") {
     const row = panel.firstElementChild.cloneNode(true);
     row.dataset.messageId = id;
+    row.dataset.senderName = sender;
     row.firstElementChild.textContent = text;
     panel.append(row);
   }
@@ -43,7 +50,7 @@
   let sent = 0;
   send.onclick = () => {
     const text = field.value;
-    message("outgoing-" + ++sent, text);
+    message("outgoing-" + ++sent, text, "You");
     field.value = "";
     send.disabled = true;
     void fetch(handoff ? "/notice" : "/unconfigured", {
@@ -139,7 +146,7 @@
   chat.onclick = () => {
     chat.ariaExpanded = "true";
     panel.hidden = false;
-    setTimeout(() => document.querySelector("audio").play(), 1000);
+    setTimeout(() => document.querySelector("#command").play(), 1000);
     let phase = "listen";
     const poll = setInterval(async () => {
       const action = (
@@ -154,7 +161,10 @@
         return;
       }
       phase = action;
+      if (action === "invite") message("greeting", "Olá, Ana!", "João");
       if (action === "rtc") return incomingTrack();
+      if (action === "voice" && handoff)
+        return document.querySelector("#voice").play();
       if (action === "caption") {
         // After the audio overlap window, exercise the same saved-segment
         // callback that routes an addressed Whisper result to Freefall.

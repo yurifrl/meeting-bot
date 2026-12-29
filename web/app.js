@@ -8,6 +8,7 @@ let m,
   editing,
   drag,
   toastTimer,
+  newestMeeting,
   listKey = "",
   docKey = "",
   feedKey = "",
@@ -92,6 +93,7 @@ $("#meetLink").hidden = !localCalls || (admin && !google);
 if (admin) {
   $("footer").textContent = "Folio · Administration";
   $("#logout").hidden = false;
+  $("#inviteSettings").hidden = !desktops;
   $("#meetLink small").textContent =
     "Leave blank for a desktop only. Get consent before transcribing.";
 }
@@ -595,6 +597,56 @@ async function renderSession() {
     frame.hidden = false;
   }
 }
+const nearBottom = (log) =>
+  log.scrollHeight - log.scrollTop - log.clientHeight < 50;
+const chatTime = new Intl.DateTimeFormat(undefined, { timeStyle: "medium" });
+$("#jumpChat").onclick = () => {
+  $("#chatPanel").scrollIntoView();
+  $("#chat").focus({ preventScroll: true });
+};
+function renderChat() {
+  const panel = $("#chatPanel");
+  panel.hidden = !admin || !m.googleMeet || !m.chat;
+  $("#jumpChat").hidden = panel.hidden;
+  if (panel.hidden) return;
+  const chat = $("#chat");
+  const count = m.chat.length;
+  if (!count) {
+    const empty = m.closed
+      ? "No chat messages were saved."
+      : "Messages will appear here while Folio is in Meet.";
+    if (chat.textContent !== empty) chat.textContent = empty;
+    return;
+  }
+  if (count === chat.childElementCount) return;
+  const follow = nearBottom(chat);
+  $("#chatCount").textContent = count === 1 ? "1 message" : count + " messages";
+  if (!chat.childElementCount) chat.replaceChildren();
+  const start = Date.parse(m.created);
+  // History is immutable, but a late message can precede one already on screen.
+  for (const [i, message] of m.chat.entries()) {
+    const existing = chat.children[i];
+    if (existing?.dataset.event === message.event) continue;
+    const row = el("div", "");
+    row.dataset.event = message.event;
+    const heading = el("div", "");
+    heading.className = "row";
+    heading.append(el("bdi", message.speaker));
+    if (message.bot) {
+      row.dataset.bot = "";
+      heading.append(el("small", "Bot"));
+    }
+    const sent = new Date(start + Number(message.ms));
+    const stamp = el("time", chatTime.format(sent));
+    stamp.dateTime = sent.toISOString();
+    heading.append(stamp);
+    const body = el("p", message.body);
+    body.dir = "auto";
+    row.append(heading, body);
+    chat.insertBefore(row, existing ?? null);
+  }
+  if (follow) chat.scrollTop = chat.scrollHeight;
+}
 function render() {
   $("h1").textContent = m.title;
   $("#meta").textContent = new Date(m.created).toLocaleString(undefined, {
@@ -603,6 +655,7 @@ function render() {
   });
   $("#count").textContent =
     m.segments.length === 1 ? "1 entry" : m.segments.length + " entries";
+  renderChat();
   for (const s of ["#input", "#end", "#edit", "#add"]) $(s).hidden = m.closed;
   const { notes, canvas } = m.docs;
   if (nameKey !== notes.revision) {
@@ -620,7 +673,7 @@ function render() {
   if (feedKey !== m.segments.length) {
     feedKey = m.segments.length;
     const feed = $("#feed");
-    const bottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 50;
+    const bottom = nearBottom(feed);
     feed.replaceChildren();
     if (!feedKey)
       feed.append(
@@ -658,6 +711,9 @@ function render() {
     if (bottom) feed.scrollTop = feed.scrollHeight;
   }
 }
+const meetingPanels = document.querySelectorAll(
+  "header div, article section, .rail",
+);
 async function refresh() {
   if (busy) return;
   busy = true;
@@ -665,13 +721,11 @@ async function refresh() {
     const list = await api("meetings");
     const id = location.hash.slice(1) || list[0]?.id;
     if (!id) {
+      if ($(".rail").hidden) return;
       $("h1").textContent = "Your first meeting";
       $("#status").textContent = "Local workspace";
       $("#meta").textContent = "Create a workspace to get started.";
-      for (const n of document.querySelectorAll(
-        "header div, article section, .rail",
-      ))
-        n.hidden = true;
+      for (const n of meetingPanels) n.hidden = true;
       $("#mobile").replaceChildren(
         new Option("Meetings", ""),
         new Option("+ New meeting", "new"),
@@ -683,6 +737,18 @@ async function refresh() {
     if (!location.hash) history.replaceState(null, "", "#" + id);
     if (listKey !== JSON.stringify(list)) {
       listKey = JSON.stringify(list);
+      const latest = list[0];
+      const notice = $("#meetingNotice");
+      if (!latest || latest.closed || latest.id === id)
+        notice.replaceChildren();
+      else if (admin && newestMeeting && newestMeeting !== latest.id) {
+        const link = el("a", "Open " + latest.title + " ↗");
+        link.href = "#" + latest.id;
+        link.target = "_blank";
+        link.rel = "noopener";
+        notice.replaceChildren("New meeting · ", link);
+      }
+      newestMeeting = latest?.id;
       $("nav").replaceChildren();
       $("#mobile").replaceChildren(new Option("+ New meeting", "new"));
       for (const item of list) {
@@ -690,12 +756,21 @@ async function refresh() {
         if (id === item.id) b.className = "active";
         b.onclick = () => (location.hash = item.id);
         $("nav").append(b);
-        $("#mobile").append(
-          new Option(item.title, item.id, false, item.id === id),
-        );
+        $("#mobile").append(new Option(item.title, item.id));
       }
+      $("#mobile").value = id;
     }
     m = await api(id);
+    if ($(".rail").hidden) {
+      // The first invitation can arrive while the new meeting form is open.
+      for (const n of meetingPanels) n.hidden = false;
+      if (
+        !directMeet &&
+        !form.elements.title.value &&
+        !form.elements.link.value
+      )
+        $("#createDialog").close();
+    }
     render();
     await renderSession();
   } finally {
@@ -708,4 +783,4 @@ if (localCalls && directMeet) {
   if (!$("#createDialog").open) $("#new").click();
   if (!$("#meetLink").hidden) form.elements.link.focus();
 }
-if (m) setInterval(refresh, 1200);
+if (m || admin) setInterval(refresh, 1200);

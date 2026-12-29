@@ -2,6 +2,7 @@ import { monitor } from "./meet/session.js";
 import { startSpeaker } from "./meet/audio.js";
 import { installTools, runTool } from "./meet/tools.js";
 import { transcription } from "./stream.js";
+import { db, appendChat } from "./db.js";
 import { speechFrame } from "./media.js";
 // Local Apple Containers driver. Never pass user-provided commands, or names.
 import { spawn } from "node:child_process";
@@ -205,11 +206,14 @@ async function monitorMeet(s, code, desktops) {
       );
       return JSON.parse(out).data.result;
     }
-    if (desktops) installTools(s, code, command, desktops);
+    if (desktops) {
+      installTools(s, code, command, desktops);
+      s.chatTurn = () => desktops.turn(s.id);
+    }
     await monitor(s, code, command, speech, evaluate);
   } finally {
     await s.speaker?.close().catch(() => {
-      s.errors.meet = "Could not clean up the Meet speaker.";
+      s.errors.meet ??= "Could not clean up the Meet speaker.";
     });
   }
 }
@@ -225,6 +229,10 @@ export async function connect(m, desktops) {
       errors: {},
       state: null,
     };
+    if (process.env.FOLIO_ADMIN_ORIGIN) {
+      s.saveChat = (row) => appendChat(db, m.id, row);
+      s.invitation = m.invitation;
+    }
     sessions.set(m.id, s);
     s.meet = monitorMeet(s, m.code, desktops);
     return;

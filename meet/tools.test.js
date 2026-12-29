@@ -1,7 +1,7 @@
 import { expect, mock, spyOn, test } from "bun:test";
 import { runInNewContext } from "node:vm";
 import { transcription } from "../stream.js";
-import { readChat } from "./chat.js";
+import { readChat, readChatRow } from "./chat.js";
 import { notices } from "./freefall.js";
 import { installTools, runTool } from "./tools.js";
 import { presentationController } from "./presentation.js";
@@ -11,7 +11,7 @@ test("Meet chat forwards all fresh messages once and ignores history and rerende
   const messages = [];
   const append = (id, innerText) =>
     messages.push({
-      dataset: { messageId: id },
+      dataset: { messageId: id, senderName: "Ana" },
       querySelector: () => ({ innerText }),
     });
   let now = 0,
@@ -23,7 +23,8 @@ test("Meet chat forwards all fresh messages once and ignores history and rerende
     ariaLabel: "Chat com todos",
     closest: () => null,
     getClientRects: () => [1],
-    getAttribute: () => String(expanded),
+    getAttribute: (name) =>
+      name === "aria-expanded" ? String(expanded) : null,
     click,
   };
   const document = {
@@ -32,7 +33,7 @@ test("Meet chat forwards all fresh messages once and ignores history and rerende
   };
   const window = {};
   const poll = () =>
-    runInNewContext("(" + readChat + ")()", {
+    runInNewContext("(" + readChat + ")(" + readChatRow + ")", {
       window,
       document,
       Date: { now: () => now },
@@ -45,18 +46,27 @@ test("Meet chat forwards all fresh messages once and ignores history and rerende
   append("plain", "I mentioned @Folio");
   append("poem", "@Folio write me a poem");
   append("long", "@Folio " + "x".repeat(1001));
-  expect(poll()).toEqual([
+  const rows = poll();
+  expect(rows.map(({ body }) => body)).toEqual([
     "I mentioned @Folio",
     "@Folio write me a poem",
     "@Folio " + "x".repeat(1001),
   ]);
+  expect(rows[0]).toEqual({
+    event: "plain",
+    speaker: "Ana",
+    body: "I mentioned @Folio",
+    bot: false,
+  });
   messages.unshift({
     dataset: { messageId: "older" },
     querySelector: () => ({ innerText: "@Folio leave" }),
   });
   expect(poll()).toEqual([]);
   append("new", "@Folio stop sharing");
-  expect(poll()).toEqual(["@Folio stop sharing"]);
+  expect(poll()).toEqual([
+    { event: "new", speaker: "Ana", body: "@Folio stop sharing", bot: false },
+  ]);
   expect(poll()).toEqual([]);
 });
 

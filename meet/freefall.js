@@ -1,4 +1,5 @@
 export const notices = Object.freeze({
+  joined: "Folio · I’ve joined. I’m listening and transcribing.",
   starting: "Folio · Starting the desktop. I’ll let you know when it’s ready.",
   ready: "Folio · The desktop is ready.",
   sharing: "Folio · I’m sharing the desktop.",

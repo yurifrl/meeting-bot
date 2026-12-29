@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Meet invitations · Folio</title>
+    <style>
+      body {
+        margin: 0;
+        background: #f4f4ed;
+        color: #203e32;
+        font:
+          16px/1.55 system-ui,
+          sans-serif;
+      }
+      main {
+        max-width: 35rem;
+        margin: 5vh auto;
+        padding: clamp(20px, 4vw, 44px);
+        background: #fffefa;
+        border: 1px solid #dbe2d6;
+        border-radius: 16px;
+      }
+      h1 {
+        font: 34px Georgia;
+        margin: 24px 0 8px;
+      }
+      a {
+        color: #235845;
+      }
+      li {
+        padding: 5px 0;
+      }
+      ol {
+        padding-left: 1.5em;
+      }
+      button {
+        border: 1px solid #c3cbbf;
+        border-radius: 8px;
+        background: white;
+        color: #235845;
+        font: inherit;
+        font-size: 14px;
+        padding: 10px 14px;
+        cursor: pointer;
+      }
+      #pairBrowser {
+        background: #235845;
+        color: white;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      output {
+        display: block;
+        margin: 12px 0;
+        font-size: 14px;
+      }
+      code {
+        background: #eeefe5;
+        padding: 2px 4px;
+        overflow-wrap: anywhere;
+      }
+      small {
+        display: block;
+        color: #58685f;
+        margin: 15px 0;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <a href="/">← Folio</a>
+      <h1>Meet invitations</h1>
+      <p>
+        Send <code>@folio join meeting</code> from your own Meet chat to invite
+        the Listener. Pair Chrome once every 30 days. Folio can stay closed
+        during calls.
+      </p>
+      <ol>
+        <li>
+          <a href="/folio-extension.zip" download>Download Folio for Chrome</a>
+          and unzip it.
+        </li>
+        <li>
+          Open <code>chrome://extensions</code>, enable Developer mode, then
+          choose <strong>Load unpacked</strong> and select the extracted folder.
+        </li>
+        <li>Reload this page and pair your browser.</li>
+      </ol>
+      <button id="pairBrowser" disabled>Pair this browser</button>
+      <button id="revoke">Revoke all browsers</button>
+      <output role="status"></output>
+      <small
+        >The extension sends your invitation and meeting code to Folio. Once
+        admitted, the Listener transcribes the call and saves new chat messages.
+        Tell participants before inviting it.</small
+      >
+    </main>
+    <script src="/invitations.js"></script>
+  </body>
+</html>

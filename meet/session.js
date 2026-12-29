@@ -1,6 +1,7 @@
 import { login } from "./login.js";
 import { aloneTimer } from "./alone.js";
-import { readChat, sendNotice } from "./chat.js";
+import { readChat, readChatRow, sendNotice } from "./chat.js";
+import { isInvitation } from "./invitation.js";
 import { readCaptions } from "./captions.js";
 import { notices } from "./freefall.js";
 import { leaveMeeting } from "./tools.js";
@@ -57,6 +58,8 @@ export async function monitor(
   const canCaption = typeof speech.caption === "function";
   let captionsResumeAt = -Infinity;
   let lastCaptionAt = -1;
+  let failure = "Google sign-in could not complete.";
+  let navigationFailures = 0;
   const outbox = [];
   // Only fixed product copy can enter the page. The regular poll owns all
   // browser I/O, so a notification cannot race login, capture or shutdown.
@@ -71,10 +74,48 @@ export async function monitor(
     if (outbox.length < 8 && outbox.at(-1)?.text !== text)
       outbox.push({ text, attempts: 6 });
   };
+  // Save before dispatch so a reconnect or a second copy of the invitation
+  // cannot run the same request twice. Keep writes off the audio poll.
+  let chatWrites = Promise.resolve();
+  let pending = 0;
+  let lastChatAt = -1;
+  function recordChat({ event, speaker, body, bot }, at) {
+    if (!s.saveChat) return;
+    const gap = "Some Meet chat messages could not be saved.";
+    if (pending >= 128) {
+      s.errors.chat = gap;
+      return;
+    }
+    const ms = Math.max(lastChatAt + 1, at - s.start);
+    // A Freefall switch or desktop loss during persistence revokes this
+    // request even if automation is back on by the time the write finishes.
+    const turn = s.chatTurn?.();
+    lastChatAt = ms;
+    pending++;
+    chatWrites = chatWrites.then(async () => {
+      try {
+        const saved = await s.saveChat({ event, speaker, body, ms, bot });
+        if (
+          !saved ||
+          bot ||
+          s.stopped ||
+          !s.admitted ||
+          approvedNotices.includes(body.trim())
+        )
+          return;
+        if (isInvitation(body)) s.notify(notices.joined);
+        else if (!turn?.aborted) s.forward?.("chat", body, at);
+      } catch {
+        s.errors.chat = gap;
+      } finally {
+        pending--;
+      }
+    });
+  }
   const poll = async (stop) => {
     const chat =
-      !stop && s.admitted
-        ? `if (!result.done) { try { result.requests = (${readChat})(${JSON.stringify(approvedNotices)}); } catch {} }`
+      !stop && s.admitted && s.saveChat
+        ? `if (!result.done) { try { result.chat = (${readChat})(${readChatRow}); } catch {} }`
         : "";
     const readSpeech =
       s.admitted && canCaption
@@ -82,7 +123,7 @@ export async function monitor(
         : "";
     const notice = !stop && s.admitted && !s.stopped && outbox[0];
     const notify = notice
-      ? `if (!result.done && !result.authFailed && ${JSON.stringify(admittedStates)}.includes(result.state)) {
+      ? `if (!result.done && !result.authFailed && ${JSON.stringify([...admittedStates, "Waiting for incoming audio"])}.includes(result.state)) {
            try {
              result.noticeHandled = (${sendNotice})(${JSON.stringify(notice.text)}, ${notice.attempts === 1});
            } catch { result.noticeHandled = true; }
@@ -102,6 +143,20 @@ export async function monitor(
       ${notify}
       return result;
     })()`;
+    failure = s.admitted
+      ? "Meet browser stopped responding during capture."
+      : "Meet browser could not read the admission screen.";
+    let sample;
+    try {
+      sample = await evaluate(expression);
+      if (!sample || typeof sample !== "object") throw Error("Invalid poll");
+      navigationFailures = 0;
+    } catch (error) {
+      // Navigation may destroy the pre-join execution context. After
+      // admission a poll may have sent a message, so never replay it.
+      if (!s.admitted && !stop && ++navigationFailures < 3) return false;
+      throw error;
+    }
     const {
       state,
       capturedAt = Date.now(),
@@ -109,10 +164,10 @@ export async function monitor(
       done,
       authFailed,
       otherParticipants,
-      requests = [],
+      chat: messages = [],
       noticeHandled,
       captions = [],
-    } = await evaluate(expression);
+    } = sample;
     // An exception during click leaves delivery uncertain. Never send twice.
     if (notice && (noticeHandled || --notice.attempts === 0)) outbox.shift();
     s.otherParticipants = otherParticipants;
@@ -122,9 +177,12 @@ export async function monitor(
       return true;
     }
     s.state = state;
+    if (done && !s.admitted && !stop)
+      s.errors.meet = "Meet ended or denied admission before Folio joined.";
     if (!s.admitted && (stop || done || !admittedStates.includes(state)))
       return done;
     const elapsed = capturedAt - s.start;
+    failure = "Meet returned an invalid audio frame.";
     const frames = chunks.map((chunk) => {
       const pcm = Buffer.from(chunk, "base64");
       if (pcm.length !== 8192) throw Error("Invalid audio");
@@ -132,7 +190,9 @@ export async function monitor(
     });
     // Drain both sources on each poll so a second copy cannot spill into
     // the next interval. Prefer incoming WebRTC speech over speaker playback.
+    failure = "Meet speaker capture could not read audio.";
     const monitor = await readMonitor?.(stop || !!done);
+    failure = "Meet speech processing failed.";
     const direct = frames.some(audible);
     if (direct || (monitor?.length && audible(monitor))) {
       const pcm = direct ? Buffer.concat(frames) : monitor;
@@ -171,9 +231,10 @@ export async function monitor(
       if (captions.length && !done) s.state = "Transcribing · Meet captions";
     }
     if (!stop && !done && s.admitted) {
+      failure = "Meet could not process live meeting controls.";
       if (alone(otherParticipants))
         leaveMeeting(s, "Left Meet after being alone");
-      for (const text of requests) s.forward?.("chat", text, capturedAt);
+      for (const row of messages) recordChat(row, capturedAt);
       if (s.presentation?.status.state === "sharing" && !s.checkingShare) {
         s.checkingShare = s.presentation.refresh().finally(() => {
           s.checkingShare = null;
@@ -190,13 +251,20 @@ export async function monitor(
       return;
     }
     if (s.stopped) return;
+    failure = "Meet browser could not set the desktop viewport.";
+    await browser("set", "viewport", "1440", "960");
+    if (s.stopped) return;
     s.state = "Opening Meet";
+    failure = "Meet browser could not open the meeting link.";
     await browser("open", url);
     const deadline = Date.now() + 300000;
     while (!s.stopped) {
       if (await poll(false)) break;
       if (!s.admitted && !s.stopped && admittedStates.includes(s.state)) {
         s.admitted = true;
+        if (s.invitation && isInvitation(s.invitation.body))
+          recordChat({ ...s.invitation, bot: false }, s.start);
+        failure = "Meet speaker capture could not start.";
         readMonitor = s.speaker?.capture(() => {
           s.errors.playback =
             "Meet speaker capture failed. Reconnect to restore it.";
@@ -210,11 +278,7 @@ export async function monitor(
     }
     if (s.stopped) await poll(true);
   } catch {
-    if (!s.stopped)
-      s.errors.meet =
-        s.state === "Signing in to Google"
-          ? "Google sign-in could not complete."
-          : "Meet browser or audio capture failed";
+    if (!s.stopped) s.errors.meet ??= failure;
   } finally {
     s.state = "Finishing transcript";
     s.stopped = true;
@@ -223,9 +287,10 @@ export async function monitor(
     await Promise.all([
       s.presentation?.close(),
       browser("close").catch(() => {
-        s.errors.meet = "Could not confirm Meet browser shutdown";
+        s.errors.meet ??= "Could not confirm Meet browser shutdown";
       }),
       speech.end(),
+      chatWrites,
     ]);
     s.state = "Disconnected";
     s.admitted = false;

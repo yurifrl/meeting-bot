@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Folio for Google Meet",
+  "version": "1.0.0",
+  "description": "Invite your private Folio Listener from Google Meet chat.",
+  "permissions": ["storage"],
+  "host_permissions": ["https://folio.syscd.space/*"],
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://meet.google.com/*"],
+      "js": ["content.js"]
+    },
+    {
+      "matches": ["https://folio.syscd.space/*"],
+      "js": ["pair.js"]
+    }
+  ]
+}

@@ -25,6 +25,55 @@ const account = {
   GOOGLE_ACCOUNT_1_EMAIL: "bot@example.invalid",
   GOOGLE_ACCOUNT_1_PASSWORD: "dummy'password",
 };
+test("login inspection and Meet navigation tolerate a transient failure without resubmitting credentials", async () => {
+  const error = Error("private browser output");
+  const steps = [
+    error,
+    "email",
+    true,
+    "password",
+    true,
+    "signed-in",
+    error,
+    { state: "Joined · waiting for audio" },
+    { done: true },
+  ];
+  const s = { start: Date.now(), errors: {} };
+  const evaluate = mock(async () => {
+    const next = steps.shift();
+    if (next instanceof Error) throw next;
+    return next;
+  });
+  const sleep = spyOn(Bun, "sleep").mockResolvedValue();
+  try {
+    await monitor(
+      s,
+      "abc-defg-hij",
+      async () => {},
+      { end: mock() },
+      evaluate,
+      account,
+    );
+  } finally {
+    sleep.mockRestore();
+  }
+  expect(s.errors).toEqual({});
+  expect(steps).toHaveLength(0);
+  expect(
+    evaluate.mock.calls.filter(([script]) =>
+      script.includes(account.GOOGLE_ACCOUNT_1_PASSWORD),
+    ),
+  ).toHaveLength(1);
+});
+test("invalid audio is distinguished from browser errors without disclosing data", async () => {
+  await runMeeting(
+    [{ at: 0 }, { at: 750, chunks: ["private browser output"] }],
+    { end: mock() },
+    account,
+    undefined,
+    { meet: "Meet returned an invalid audio frame." },
+  );
+});
 test("End before admission closes Chrome without transcribing lobby audio", async () => {
   const s = { start: Date.now() - 1000, errors: {} },
     calls = [],
@@ -53,7 +102,8 @@ test("End before admission closes Chrome without transcribing lobby audio", asyn
     account,
   );
   expect(calls[0].at(-1)).toStartWith("https://accounts.google.com/");
-  expect(calls[1]).toEqual(["open", "https://meet.google.com/abc-defg-hij"]);
+  expect(calls[1]).toEqual(["set", "viewport", "1440", "960"]);
+  expect(calls[2]).toEqual(["open", "https://meet.google.com/abc-defg-hij"]);
   expect(JSON.stringify(calls)).not.toContain(
     account.GOOGLE_ACCOUNT_1_PASSWORD,
   );
@@ -69,7 +119,13 @@ async function runMeeting(
   speaker,
   expectedErrors = {},
 ) {
-  const s = { start: 0, errors: {}, speaker, forward: mock() };
+  const s = {
+    start: 0,
+    errors: {},
+    speaker,
+    forward: mock(),
+    saveChat: mock(async () => 1),
+  };
   const browser = mock(async () => {});
   const login = ["email", true, "password", true, "signed-in"];
   const messages = [];
@@ -93,7 +149,8 @@ async function runMeeting(
       sent.push(text);
       messages.push({
         dataset: { messageId: "sent-" + sent.length },
-        querySelector: () => ({ innerText: text }),
+        querySelector: (q) =>
+          q.includes("data-message-text") ? { innerText: text } : null,
       });
       field.value = "";
       this.disabled = true;
@@ -132,7 +189,10 @@ async function runMeeting(
       step.onPoll?.(s, field, send);
       if (step.text) {
         messages.push({
-          dataset: { messageId: String(polls.length) },
+          dataset: {
+            messageId: step.id ?? String(polls.length),
+            senderName: step.sender ?? "Ana",
+          },
           querySelector: () => ({ innerText: step.text }),
         });
       }
@@ -156,7 +216,10 @@ async function runMeeting(
   // Keep the tab's chat cursor across polls and advance time from each sample.
   const location = new URL("https://meet.google.com/abc-defg-hij");
   const clock = spyOn(Date, "now").mockImplementation(() => now);
-  const sleep = spyOn(Bun, "sleep").mockResolvedValue();
+  // Let independent chat and speech writes run between virtual browser polls.
+  const sleep = spyOn(Bun, "sleep").mockImplementation(
+    () => new Promise((resolve) => setImmediate(resolve)),
+  );
   try {
     await monitor(
       s,
@@ -181,6 +244,7 @@ async function runMeeting(
   }
   expect(s.errors).toEqual(expectedErrors);
   expect(browser.mock.calls.slice(1)).toEqual([
+    ["set", "viewport", "1440", "960"],
     ["open", location.href],
     ["close"],
   ]);
@@ -214,6 +278,17 @@ test("a chat request cannot end a call without a desktop decision", async () => 
     ],
     { push: mock(), end: mock() },
   );
+  expect(s.saveChat.mock.calls).toEqual([
+    [
+      {
+        event: "3",
+        speaker: "Ana",
+        body: "@Folio leave",
+        ms: 2250,
+        bot: false,
+      },
+    ],
+  ]);
   expect(s.forward.mock.calls).toEqual([["chat", "@Folio leave", 2250]]);
   expect(s.leaveReason).toBeUndefined();
 });
@@ -244,10 +319,144 @@ test("only approved notices reach a live meeting and their echoes never become r
   );
   s.notify(notices.sharing);
   expect(sent).toEqual([notices.starting, notices.ready]);
+  expect(
+    s.saveChat.mock.calls.map(([row]) => [row.speaker, row.body, row.bot]),
+  ).toEqual([
+    ["Folio", notices.starting, true],
+    ["Ana", "@Folio open the editor", false],
+    ["Folio", notices.ready, true],
+    ["Ana", "Folio · from a participant", false],
+  ]);
   expect(s.forward.mock.calls).toEqual([
     ["chat", "@Folio open the editor", 3000],
     ["chat", "Folio · from a participant", 3750],
   ]);
+});
+
+test("admission records the invitation once and acknowledges new invitations without running tools", async () => {
+  const invitation = {
+    event: "invitation",
+    body: "@folio join meeting",
+    speaker: "Jo",
+  };
+  const { s, sent } = await runMeeting(
+    [
+      {
+        at: 0,
+        state: "Waiting for admission",
+        onPoll: (s) => (s.invitation = invitation),
+      },
+      { at: 500, onPoll: (s) => expect(s.saveChat).not.toHaveBeenCalled() },
+      { at: 1250, id: invitation.event, text: invitation.body },
+      { at: 2000 },
+      { at: 2750 },
+      { at: 3500, text: "@Folio Join Meeting" },
+      { at: 4250 },
+      { at: 5000 },
+      { at: 5750, done: true },
+    ],
+    { push: mock(), end: mock() },
+  );
+  expect(sent).toEqual([notices.joined, notices.joined]);
+  expect(s.saveChat.mock.calls.map(([row]) => row)).toEqual([
+    { ...invitation, ms: 0, bot: false },
+    expect.objectContaining({
+      event: "sent-1",
+      body: notices.joined,
+      bot: true,
+    }),
+    expect.objectContaining({
+      speaker: "Ana",
+      body: "@Folio Join Meeting",
+      bot: false,
+    }),
+    expect.objectContaining({
+      event: "sent-2",
+      body: notices.joined,
+      bot: true,
+    }),
+  ]);
+  expect(s.forward).not.toHaveBeenCalled();
+});
+
+test("a duplicate, a failed chat write, and self messages cannot run tools", async () => {
+  const { s } = await runMeeting(
+    [
+      {
+        at: 0,
+        onPoll(s) {
+          s.saveChat
+            .mockResolvedValueOnce(0)
+            .mockRejectedValueOnce(Error("sensitive data"));
+        },
+      },
+      { at: 750 },
+      { at: 2250, text: "@Folio duplicate" },
+      { at: 3000, text: "@Folio failed" },
+      { at: 3750, text: "@Folio self", sender: "Você" },
+      { at: 4500, text: "@Folio fresh" },
+      { at: 5250, done: true },
+    ],
+    { push: mock(), end: mock() },
+    account,
+    undefined,
+    { chat: "Some Meet chat messages could not be saved." },
+  );
+  expect(s.saveChat).toHaveBeenCalledTimes(4);
+  expect(s.forward.mock.calls).toEqual([["chat", "@Folio fresh", 4500]]);
+});
+
+test("pending chat drains on departure without blocking speech or dispatching stale tools", async () => {
+  const writing = Promise.withResolvers();
+  const speech = { push: mock(), end: mock(() => writing.resolve(1)) };
+  const { s } = await runMeeting(
+    [
+      { at: 0, onPoll: (s) => s.saveChat.mockReturnValueOnce(writing.promise) },
+      { at: 750 },
+      { at: 2250, text: "@Folio slow" },
+      {
+        at: 3000,
+        chunks: [Buffer.alloc(8192, 1).toString("base64")],
+        text: "@Folio next",
+      },
+      { at: 3750, done: true },
+    ],
+    speech,
+  );
+  expect(speech.push).toHaveBeenCalledTimes(1);
+  expect(s.saveChat).toHaveBeenCalledTimes(2);
+  expect(s.forward).not.toHaveBeenCalled();
+});
+
+test("changing desktop control while chat saves revokes just the old request", async () => {
+  const writing = Promise.withResolvers();
+  const turn = new AbortController();
+  const { s } = await runMeeting(
+    [
+      {
+        at: 0,
+        onPoll(s) {
+          s.saveChat.mockReturnValueOnce(writing.promise);
+          s.chatTurn = () => turn.signal;
+        },
+      },
+      { at: 750 },
+      { at: 2250, text: "@Folio old" },
+      {
+        at: 3000,
+        onPoll(s) {
+          turn.abort("changed");
+          s.chatTurn = () => new AbortController().signal;
+          writing.resolve(1);
+        },
+      },
+      { at: 3750, text: "@Folio new" },
+      { at: 4500, done: true },
+    ],
+    { push: mock(), end: mock() },
+  );
+  expect(s.saveChat).toHaveBeenCalledTimes(2);
+  expect(s.forward.mock.calls).toEqual([["chat", "@Folio new", 3750]]);
 });
 
 test("a delayed Portuguese Send control resumes on a live poll without blocking audio", async () => {

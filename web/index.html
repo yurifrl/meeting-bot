@@ -14,6 +14,7 @@
       <nav></nav>
       <footer><b>Local studio</b><br />Private to this Mac</footer>
       <form id="logout" hidden method="post" action="/logout">
+        <a href="/invitations" id="inviteSettings" hidden>Meet invitations</a>
         <button>Sign out</button>
       </form>
     </aside>
@@ -21,11 +22,13 @@
       <header>
         <select id="mobile" aria-label="Switch meeting"></select
         ><span id="status"></span>
+        <button id="jumpChat" aria-controls="chat" hidden>Meet chat ↓</button>
         <div>
           <button id="copy">Copy link</button>
           <button id="export">Export ↓</button> <button id="end">End</button>
         </div>
       </header>
+      <div id="meetingNotice" role="status"></div>
       <div class="heading">
         <h1></h1>
         <div id="meta"></div>
@@ -147,6 +150,18 @@
       </article>
     </main>
     <div class="rail">
+      <div id="chatPanel" hidden>
+        <div class="row">
+          <h2 id="chatTitle">Meet chat</h2>
+          <small id="chatCount">0 messages</small>
+        </div>
+        <div
+          id="chat"
+          role="log"
+          aria-labelledby="chatTitle"
+          tabindex="0"
+        ></div>
+      </div>
       <div class="row">
         <h2>Transcript</h2>
         <small id="count"></small>
