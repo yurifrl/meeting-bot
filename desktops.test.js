@@ -53,13 +53,15 @@ test("private page, socket and logout require the correct admin origin and sessi
 function setup(request = async () => ({ display: "ready" })) {
   let clock = 0;
   const pods = new Map();
+  const list = mock(async () => [...pods.values()]);
   const call = { active: true, admitted: true, otherParticipants: true };
   let creates = 0;
   const pool = desktopPool(
     {
-      list: async () => [...pods.values()],
+      list,
       create: async (pod) => {
         creates++;
+        pod.metadata.uid = crypto.randomUUID();
         pods.set(pod.metadata.name, pod);
       },
       remove: async (pod) => pods.delete(pod.metadata.name),
@@ -73,6 +75,7 @@ function setup(request = async () => ({ display: "ready" })) {
     pool,
     call,
     pods,
+    list,
     advance: (ms) => (clock += ms),
     creates: () => creates,
   };
@@ -446,6 +449,7 @@ test("a stopped or expired meeting ends only its own presentation", async () => 
 test("admin tasks allow 1000 characters, clipboard and raw controls have separate byte limits", () => {
   const upstream = { readyState: 1, bufferedAmount: 0, send: mock() };
   const client = { data: { valid: () => true, upstream }, close: mock() };
+  client.data.entry = { clients: new Set([client]) };
   const paste = "paste " + JSON.stringify("é".repeat(8188));
   expect(Buffer.byteLength(paste)).toBe(desktopSockets.maxPayloadLength);
   desktopSockets.message(client, paste);
@@ -512,42 +516,6 @@ const configured = {
   display: "ready",
   revision: 3,
 };
-test("one slow pod list preserves the current handoff but a second timeout revokes it", async () => {
-  let pod;
-  let timeouts = 0;
-  const pool = desktopPool(
-    {
-      async list() {
-        if (timeouts > 0) {
-          timeouts--;
-          throw new DOMException("slow read", "TimeoutError");
-        }
-        return pod ? [pod] : [];
-      },
-      async create(value) {
-        pod = value;
-      },
-    },
-    "desktop-image",
-    () => ({ active: true, otherParticipants: true }),
-    Date.now,
-    async (_, path) => path === "handoff" ? { ready: true } : configured,
-  );
-  await pool.start(id, true);
-  pod.status = readyPod;
-  await pool.reconcile();
-  const lease = pool.agent(id);
-  timeouts = 1;
-  await pool.reconcile();
-  expect(pool.agent(id)).toBe(lease);
-  expect(lease.signal.aborted).toBe(false);
-  timeouts = 2;
-  await pool.reconcile();
-  expect(lease.signal.aborted).toBe(true);
-  expect(pool.state(id)).toBe("checking");
-  expect(pool.upgrade(id, {}, {}, () => true).status).toBe(403);
-});
-
 async function provisioned(request) {
   const env = setup(request);
   await env.pool.start(id, true);
@@ -555,6 +523,144 @@ async function provisioned(request) {
   pod.status = readyPod;
   return { ...env, pod };
 }
+
+const slowRead = new DOMException("slow read", "TimeoutError");
+async function streaming() {
+  const request = mock(async (_, path) =>
+    path === "handoff" ? { ready: true } : configured,
+  );
+  const { pool, pod, list } = await provisioned(request);
+  await pool.reconcile();
+  request.mockClear();
+  const { streams, restore } = interceptStreams();
+  const video = mock(),
+    end = mock();
+  const stop = pool.subscribe(id, video, end);
+  const frame = () => streams[0].onmessage({ data: new ArrayBuffer(5) });
+  const outage = async () => {
+    list.mockRejectedValueOnce(slowRead).mockRejectedValueOnce(slowRead);
+    await pool.reconcile();
+  };
+  return { pool, pod, list, request, video, end, stop, frame, outage, restore };
+}
+
+test("a single list timeout keeps the lease, a second keeps only the established share until recovery", async () => {
+  const { pool, list, frame, video, end, stop, request, outage, restore } =
+    await streaming();
+  const admin = { close: mock(), sendText: mock(() => 1) };
+  try {
+    frame();
+    const lease = pool.agent(id);
+    const server = {
+      upgrade(_, { data }) {
+        admin.data = data;
+        desktopSockets.open(admin);
+        return true;
+      },
+    };
+    pool.upgrade(id, {}, server, () => true);
+    list.mockRejectedValueOnce(slowRead);
+    await pool.reconcile();
+    expect(pool.agent(id)).toBe(lease);
+    expect(lease.signal.aborted).toBe(false);
+    expect(admin.close).not.toHaveBeenCalled();
+    expect(request.mock.calls.map(([, path]) => path)).toEqual(["freefall"]);
+    request.mockClear();
+    await outage();
+    expect(lease.signal.reason).toBe("checking");
+    expect(pool.state(id)).toBe("checking");
+    expect(pool.agent(id)).toBeUndefined();
+    expect(pool.upgrade(id, {}, {}, () => true).status).toBe(403);
+    expect(admin.close).toHaveBeenCalledTimes(1);
+    desktopSockets.message(admin, "freefall off");
+    expect(admin.data.upstream.send).not.toHaveBeenCalled();
+    admin.data.upstream.onmessage({ data: "freefall off" });
+    expect(pool.freefallEnabled(id)).toBe(true);
+    await expect(
+      lease.execute({}, new AbortController().signal),
+    ).rejects.toBeDefined();
+    expect(request).not.toHaveBeenCalled();
+    frame();
+    expect(video).toHaveBeenCalledTimes(2);
+    await pool.reconcile();
+    expect(pool.state(id)).toBe("ready");
+    expect(pool.agent(id)?.signal.aborted).toBe(false);
+    expect(pool.agent(id)).not.toBe(lease);
+    frame();
+    expect(video).toHaveBeenCalledTimes(3);
+    expect(end).not.toHaveBeenCalled();
+  } finally {
+    if (admin.data) desktopSockets.close(admin);
+    stop();
+    restore();
+  }
+});
+
+test("a repeated outage never renews the share's 45 second deadline", async () => {
+  const { pool, frame, video, end, stop, outage, restore } = await streaming();
+  const timer = spyOn(globalThis, "setTimeout");
+  try {
+    frame();
+    await outage();
+    await outage();
+    expect(timer).toHaveBeenCalledTimes(1);
+    const [[expire, ms]] = timer.mock.calls;
+    expect(ms).toBe(45_000);
+    expire();
+    frame();
+    expect(video).toHaveBeenCalledTimes(1);
+    expect(end).toHaveBeenCalledTimes(1);
+    expect(() => pool.subscribe(id, video, end)).toThrow("unavailable");
+  } finally {
+    timer.mockRestore();
+    stop();
+    restore();
+  }
+});
+
+test("a pending stream or a changed pod, hard error or stop during grace closes the share", async () => {
+  for (const change of [
+    "pending",
+    "ip",
+    "uid",
+    "key",
+    "unready",
+    "error",
+    "stop",
+  ]) {
+    const {
+      pool,
+      pod,
+      list,
+      frame,
+      video,
+      end,
+      stop,
+      request,
+      outage,
+      restore,
+    } = await streaming();
+    try {
+      if (change !== "pending") frame();
+      await outage();
+      if (change === "ip") pod.status = { ...readyPod, podIP: "10.244.0.99" };
+      if (change === "uid") pod.metadata.uid = crypto.randomUUID();
+      if (change === "key") pod.spec.containers[0].env[0].value = "different";
+      if (change === "unready") pod.status = {};
+      if (change === "error") list.mockRejectedValueOnce(Error("denied"));
+      if (change === "stop") await pool.stop(id);
+      else if (change !== "pending") await pool.reconcile();
+      frame();
+      expect(video).toHaveBeenCalledTimes(change === "pending" ? 0 : 1);
+      expect(end).toHaveBeenCalledTimes(1);
+      expect(request).not.toHaveBeenCalled();
+      expect(pool.upgrade(id, {}, {}, () => true).status).toBe(403);
+    } finally {
+      stop();
+      restore();
+    }
+  }
+});
 
 test("no desktop is created by inspecting AI availability", async () => {
   const { pool, creates } = setup();

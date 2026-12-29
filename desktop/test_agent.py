@@ -157,6 +157,21 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("risk", model.judgments)
             self.assertEqual(model.judgments[-1], "step_done")
 
+    async def test_planner_and_verifier_share_window_names_without_exec(self):
+        entry = Mock(stem="example-app")
+        entry.read_text.return_value = (
+            "[Desktop Entry]\nName=Books\nGenericName=Document Reader\nExec=/private/example-app\n"
+        )
+        model = Model('press alt+tab\n', 'done "Opened"\n')
+        with patch.object(Path, "glob", return_value=[entry]), patch.object(agent, "run", Display()):
+            result = await agent.perform("Show my document reader", model, agent.Desktop())
+        self.assertEqual(result, "done")
+        names = model.evidence[-1]["state"]["installed_apps"]
+        self.assertEqual(names, "Books (example-app, Document Reader)")
+        prompt = " ".join(m.content for m in model.calls[0]["messages"])
+        self.assertIn(names, prompt)
+        self.assertNotIn("/private/", prompt)
+
     async def test_input_and_launcher_are_physical_keys(self):
         display = Display()
         with patch.object(agent, "run", display):

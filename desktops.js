@@ -4,6 +4,7 @@ const role = "folio-desktop";
 const port = 8080;
 const prefix = "folio-";
 const idleMs = 90_000;
+const presentationGraceMs = 45_000;
 const maxPasteBytes = 16384;
 const nameFor = (id) => prefix + id;
 
@@ -215,12 +216,21 @@ export function desktopPool(
     entry.aiError = undefined;
     old.abort(reason);
   }
+  function clearGrace(entry) {
+    clearTimeout(entry.grace);
+    entry.grace = undefined;
+  }
+  function closeClients(entry) {
+    for (const client of entry.clients)
+      client.close(1000, "Desktop unavailable");
+    entry.clients.clear();
+  }
   function expire(entry) {
+    clearGrace(entry);
     revoke(entry, "lost");
     entry.ip = null;
     entry.presenter?.close();
-    for (const client of entry.clients) client.close(1000, "Desktop stopped");
-    entry.clients.clear();
+    closeClients(entry);
   }
   function idle(id, entry) {
     const call = entry.meet && connection(id);
@@ -306,20 +316,37 @@ export function desktopPool(
       expire(entry);
       desired.delete(id);
     }
-    // A single slow API read should not tear down an active presentation.
-    // Retry only this read, once. Revocation still applies on a second
-    // failure, a rejected request or any change to the observed pod.
+    // Retry a slow list once. A second timeout revokes automation and admin
+    // access but doesn't prove that the existing presentation was lost.
     let list;
     try {
       list = await pods.list();
     } catch (error) {
       if (error.name !== "TimeoutError") throw error;
-      list = await pods.list();
+      try {
+        list = await pods.list();
+      } catch (retry) {
+        if (retry.name !== "TimeoutError") throw retry;
+        console.error("Desktop pod list timed out twice");
+        for (const entry of desired.values()) {
+          entry.state = "checking";
+          if (!entry.meet || !entry.presenter?.received) expire(entry);
+          else if (!entry.grace) {
+            // Retain only the existing stream. Repeated timeouts must never
+            // extend its deadline, even if the next API request hangs.
+            revoke(entry, "checking");
+            closeClients(entry);
+            entry.grace = setTimeout(() => expire(entry), presentationGraceMs);
+            entry.grace.unref();
+          }
+        }
+        return;
+      }
     }
     const existing = new Set();
     const checks = [];
     for (const pod of list) {
-      const { labels, name, deletionTimestamp } = pod.metadata;
+      const { labels, name, uid, deletionTimestamp } = pod.metadata;
       const id = labels?.meeting;
       if (labels?.app !== role || !id || name !== nameFor(id)) continue;
       existing.add(id);
@@ -327,7 +354,7 @@ export function desktopPool(
       const key = pod.spec?.containers?.[0]?.env?.find(
         (v) => v.name === "FOLIO_DESKTOP_KEY",
       )?.value;
-      if (!entry || entry.key !== key) {
+      if (!entry || entry.key !== key || (entry.uid && entry.uid !== uid)) {
         if (entry) {
           expire(entry);
           entry.state = "starting";
@@ -353,9 +380,12 @@ export function desktopPool(
       if (entry.ip && entry.ip !== next) {
         expire(entry);
         entry.state = "starting";
+        continue;
       }
       entry.ip = next;
       if (entry.ip) {
+        clearGrace(entry);
+        entry.uid = uid;
         entry.connected = true;
         checks.push(refresh(entry));
       } else
@@ -392,11 +422,8 @@ export function desktopPool(
       running = sync()
         .catch((e) => {
           console.error("Desktop reconciliation failed", e.message);
-          // An existing authenticated socket is already connected to its pod.
-          // Block new connections until the next successful readiness check.
           for (const entry of desired.values()) {
-            revoke(entry, "lost");
-            entry.ip = null;
+            expire(entry);
             entry.state = "checking";
           }
         })
@@ -460,7 +487,7 @@ export function desktopPool(
       if (!available(entry, true)) throw Error("Desktop stream unavailable");
       const ip = entry.ip;
       const upstream = openStream(entry, "/presentation");
-      const client = { close };
+      const client = { close, received: false };
       entry.presenter = client;
       function close() {
         if (entry.presenter !== client) return;
@@ -472,7 +499,10 @@ export function desktopPool(
       upstream.onmessage = ({ data }) => {
         if (entry.presenter !== client) return;
         if (desired.get(id) !== entry || entry.ip !== ip) return close();
-        if (data instanceof ArrayBuffer) onFrame(data);
+        if (data instanceof ArrayBuffer) {
+          client.received = true;
+          onFrame(data);
+        }
       };
       return close;
     },
@@ -495,6 +525,7 @@ export const desktopSockets = {
     entry.clients.add(client);
     client.data.upstream = upstream;
     upstream.onmessage = ({ data }) => {
+      if (!entry.clients.has(client)) return;
       if (!valid()) return client.close(1008);
       if (typeof data === "string") {
         if (/^freefall (off|on|unconfigured)$/.test(data))
@@ -519,8 +550,9 @@ export const desktopSockets = {
     }, 10000);
   },
   message(client, line) {
-    const { upstream, valid } = client.data;
+    const { entry, upstream, valid } = client.data;
     if (
+      !entry.clients.has(client) ||
       !valid() ||
       typeof line !== "string" ||
       /[\r\n\0]/.test(line) ||
