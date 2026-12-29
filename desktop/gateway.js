@@ -2,6 +2,7 @@
 // additionally requires its own private bearer key for every request.
 import { timingSafeEqual } from "node:crypto";
 import { readdir, writeFile } from "node:fs/promises";
+import { audioLimit, jsonLimit, readBody, speech } from "./speech.js";
 
 const meeting = process.argv[2] === "--meeting";
 const key = meeting ? undefined : process.env.FOLIO_DESKTOP_KEY;
@@ -382,6 +383,11 @@ async function handoff(data, signal) {
   return Response.json({ ready: true });
 }
 
+function activeRevision() {
+  if (enabled && display === "ready" && handoffRevision === revision)
+    return revision;
+}
+
 async function execute(data, signal) {
   const { id, task, sharing, issued } = data;
   if (
@@ -393,11 +399,7 @@ async function execute(data, signal) {
     typeof sharing !== "boolean"
   )
     return new Response(null, { status: 400 });
-  if (
-    display !== "ready" ||
-    handoffRevision !== revision ||
-    started.has(id.toLowerCase())
-  )
+  if (activeRevision() !== data.revision || started.has(id.toLowerCase()))
     return new Response(null, { status: 409 });
   if (busy) return Response.json({ status: "busy", actions: 0 });
   // Keep IDs only. Never replay an accepted action, even after a lost reply.
@@ -406,17 +408,28 @@ async function execute(data, signal) {
 }
 
 async function deliver(req, path) {
+  const body = await readBody(req, jsonLimit);
+  if (body instanceof Response) return body;
+  if (path === "/display") {
+    void activate();
+    return Response.json({ display });
+  }
   if (
     req.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !==
     "application/json"
   )
     return new Response(null, { status: 415 });
-  const data = await req.json().catch(() => null);
+  let data;
+  try {
+    data = JSON.parse(body.toString("utf8"));
+  } catch {
+    return new Response(null, { status: 400 });
+  }
   if (
     !data ||
     typeof data !== "object" ||
     Array.isArray(data) ||
-    (!meeting && !Number.isSafeInteger(data.revision))
+    (!meeting && (!Number.isSafeInteger(data.revision) || data.revision < 0))
   )
     return new Response(null, { status: 400 });
   const signal = meeting
@@ -488,7 +501,7 @@ const streams = { "/stream": 0, "/presentation": 0 };
 Bun.serve({
   port: 8080,
   hostname: "0.0.0.0",
-  maxRequestBodySize: 16384,
+  maxRequestBodySize: meeting ? jsonLimit : audioLimit,
   fetch(req, server) {
     const path = new URL(req.url).pathname;
     if (meeting) {
@@ -503,11 +516,13 @@ Bun.serve({
         { headers: { "Cache-Control": "no-store" } },
       );
     }
-    if (["/display", "/events", "/handoff", "/tasks"].includes(path)) {
+    if (
+      ["/display", "/events", "/handoff", "/tasks", "/speech"].includes(path)
+    ) {
       if (req.method !== "POST") return new Response(null, { status: 405 });
-      if (path === "/display") {
-        void activate();
-        return Response.json({ display });
+      if (path === "/speech") {
+        server.timeout(req, 15);
+        return speech(req, activeRevision, authority.signal);
       }
       server.timeout(req, path === "/handoff" ? 20 : 190);
       return deliver(req, path);

@@ -524,6 +524,39 @@ test("manual display can run without AI, and only an acknowledged handoff permit
   expect(handoff.mock.calls).toEqual([[{ revision: 3 }], [{ revision: 3 }]]);
 });
 
+test("the desktop receives binary audio only on its authenticated lease", async () => {
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+    if (url.endsWith("/handoff")) return Response.json({ ready: true });
+    if (url.endsWith("/speech"))
+      return Response.json({ language: "en", segments: [] });
+    return Response.json(configured);
+  });
+  try {
+    const { pool, pod } = await provisioned(null);
+    await pool.reconcile();
+    const lease = pool.agent(id);
+    const wav = Buffer.alloc(384044, 7);
+    const controller = new AbortController();
+    await lease.transcribe(wav, controller.signal);
+    const [url, options] = fetcher.mock.calls.at(-1);
+    expect(url).toBe("http://10.244.0.21:8080/speech");
+    expect(options.headers).toEqual({
+      Authorization: "Bearer " + pod.spec.containers[0].env[0].value,
+      "Content-Type": "audio/wav",
+      "X-Folio-Revision": "3",
+    });
+    expect(options.body).toBe(wav);
+    expect(options.redirect).toBe("error");
+    controller.abort();
+    await expect(lease.transcribe(wav, controller.signal)).rejects.toThrow();
+    expect(
+      fetcher.mock.calls.filter(([url]) => url.endsWith("/speech")),
+    ).toHaveLength(1);
+  } finally {
+    fetcher.mockRestore();
+  }
+});
+
 test("authenticated gateway binds decisions and work to the current desktop revision", async () => {
   const fetcher = spyOn(globalThis, "fetch").mockImplementation(async (url) => {
     if (url.endsWith("/handoff")) return Response.json({ ready: true });

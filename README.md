@@ -86,7 +86,7 @@ mkdir -p .local/deskdive
 bash lab/build-relay.sh
 container build --target lab -t folio-desktop:lab -f desktop/Dockerfile desktop
 uv venv .local/venv --python 3.12
-uv pip install --python .local/venv/bin/python -r requirements.txt
+uv pip install --python .local/venv/bin/python -r desktop/requirements.txt
 HF_HOME="$PWD/.local/hf" .local/venv/bin/python -c 'from faster_whisper import WhisperModel; WhisperModel("base",device="cpu",compute_type="int8")'
 bun start
 ```

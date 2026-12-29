@@ -55,6 +55,11 @@ export function desktopPod(id, image, key) {
         {
           ...common,
           name: "gateway",
+          // Freefall, speech recognition and the presentation share this container.
+          resources: {
+            requests: { cpu: "500m", memory: "512Mi" },
+            limits: { cpu: "2", memory: "1536Mi" },
+          },
           args: ["/opt/folio/start-gateway.sh", "--external"],
           env: [
             { name: "FOLIO_DESKTOP_KEY", value: key },
@@ -151,16 +156,19 @@ function openStream(entry, path) {
 async function gateway(entry, path, body, signal) {
   const ip = entry.ip;
   if (!ip) throw Error("Desktop unavailable");
+  const audio = path === "speech";
   const timeout = AbortSignal.timeout(
-    { events: 25000, tasks: 130000, handoff: 21000 }[path] ?? 6500,
+    { events: 25000, tasks: 130000, handoff: 21000, speech: 15000 }[path] ??
+      6500,
   );
   const response = await fetch("http://" + ip + ":" + port + "/" + path, {
     method: body ? "POST" : "GET",
     headers: {
       Authorization: "Bearer " + entry.key,
-      "Content-Type": "application/json",
+      "Content-Type": audio ? "audio/wav" : "application/json",
+      ...(audio && { "X-Folio-Revision": String(body.revision) }),
     },
-    body: body && JSON.stringify(body),
+    body: audio ? body.wav : body && JSON.stringify(body),
     redirect: "error",
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
@@ -250,6 +258,7 @@ export function desktopPool(
     return {
       signal,
       revision,
+      transcribe: (wav, session) => send("speech", { wav }, session),
       decide: (event, session) => send("events", event, session),
       execute: (work, session) => send("tasks", work, session),
     };

@@ -52,6 +52,8 @@ export function desktopBridge({
   const shares = new Map();
   const waiting = new Set();
   let owner, startup;
+  let batches = 0;
+  let audioSource = "listener";
   let version = 0;
   let status = { state: "ready" };
   let work = Promise.resolve();
@@ -70,6 +72,8 @@ export function desktopBridge({
     const next = desktop();
     if (!next || next.signal.aborted) return;
     owner = next;
+    batches = 0;
+    audioSource = "listener";
     version++;
     next.signal.addEventListener(
       "abort",
@@ -247,12 +251,43 @@ export function desktopBridge({
     }
   }
   return {
+    // A decode has no side effects. Only a saved, complete utterance may
+    // reach forward(), including when a lost desktop forces a second decode.
+    async transcribe(wav) {
+      adopt();
+      const agent = owner;
+      if (!live() || !agent) return;
+      const result = await agent.transcribe(wav, signal).catch(() => null);
+      if (!live() || agent !== owner) return;
+      if (
+        typeof result?.language !== "string" ||
+        !Array.isArray(result.segments) ||
+        !result.segments.every(
+          (s) =>
+            Number.isFinite(s?.start) &&
+            Number.isFinite(s.end) &&
+            s.start >= 0 &&
+            s.end >= s.start &&
+            typeof s.text === "string",
+        )
+      ) {
+        audioSource = "listener";
+        return;
+      }
+      audioSource = "desktop";
+      batches++;
+      return result;
+    },
     get status() {
       if (!live()) return { state: "off", owner: "none" };
       adopt();
       return {
         ...status,
         owner: owner ? "desktop" : "meeting",
+        audio: {
+          source: owner ? audioSource : "listener",
+          batches: owner ? batches : 0,
+        },
         sharePending: [...shares.values()].some(canShare),
       };
     },

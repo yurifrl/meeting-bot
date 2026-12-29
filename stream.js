@@ -1,12 +1,13 @@
 import { bufferSpeech, decode } from "./media.js";
 import { append, db } from "./db.js";
-export async function recognize(bytes, attempts = 1) {
+export async function recognize(bytes, attempts = 1, meet = false) {
   const url = (process.env.SPEECH || "http://127.0.0.1:4783") + "/";
   for (let attempt = 0; attempt < attempts; attempt++) {
     if (attempt) await Bun.sleep(250 * attempt);
     try {
       const res = await fetch(url, {
         method: "POST",
+        headers: meet ? { "X-Folio-Source": "meet" } : undefined,
         body: bytes,
         signal: AbortSignal.timeout(Math.floor(90000 / attempts)),
       });
@@ -24,6 +25,7 @@ export function transcription(
   onError = (e) => console.error("Speech batch failed", e.message),
   onSpeech,
   query = db,
+  desktopSpeech,
 ) {
   let chain = Promise.resolve();
   let pending = 0;
@@ -57,7 +59,9 @@ export function transcription(
     const queued = enqueue(async () => {
       try {
         // Retry only decoding, in this batch's place in the write queue.
-        const { segments, language } = await recognize(bytes, 3);
+        const decoded = desktopSpeech && (await desktopSpeech(bytes));
+        const { segments, language } =
+          decoded ?? (await recognize(bytes, 3, !!onSpeech));
         for (const [i, seg] of segments.entries()) {
           const start = at + Math.round(seg.start * 1000);
           if (turn?.until != null && start - turn.until >= pauseMs) emit(turn);

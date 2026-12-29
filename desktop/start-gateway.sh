@@ -4,6 +4,15 @@ if [ "${1:-}" = "--external" ]; then
   set -eu
   umask 077
   mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+  # Keep one decoder warm for this desktop. No display, Google or model
+  # credentials enter the speech worker. The Listener can cover a restart.
+  (
+    while true; do
+      env -i HF_HOME=/opt/models HF_HUB_OFFLINE=1 FOLIO_DESKTOP_SPEECH=1 \
+        /usr/local/lib/freefall/python/bin/python3 -IB /opt/folio/speech.py || :
+      sleep 3
+    done
+  ) &
   exec bun /opt/folio/gateway.js --external
 fi
 

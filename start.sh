@@ -29,6 +29,6 @@ server=$!
 sleep 1
 kill -0 "$server"
 for role in transcriber desktop; do bun worker.js "$role" & done
-if test -x .local/venv/bin/python; then .local/venv/bin/python speech.py & fi
+if test -x .local/venv/bin/python; then .local/venv/bin/python desktop/speech.py & fi
 echo 'http://127.0.0.1:4781'
 wait "$server"

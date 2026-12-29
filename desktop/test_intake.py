@@ -47,6 +47,7 @@ class IntakeTest(unittest.IsolatedAsyncioTestCase):
             ("chat", "They wrote @Folio: start"),
             ("speech", "hey, are you there, Folio?"),
             ("speech", "I heard Folio say hello"),
+            ("speech", "Hey, photo. Please open this."),
             ("speech", "Foliology"),
             ("speech", "folio.example.org"),
             ("speech", "Hey, Fólio,  "),
@@ -59,7 +60,8 @@ class IntakeTest(unittest.IsolatedAsyncioTestCase):
     async def test_only_the_addressed_task_reaches_freefall_unchanged(self):
         task = 'Escreva "1 + 2 = 3".\nMantenha  dois espaços!'
         expected = {"tool": "desktop_task", "task": task}
-        for prefix in ("Hey, Fólio, ", "hey folio ", "Folio: ", "FÓLIO. ", "Folio,"):
+        for prefix in ("Hey, Fólio, ", "hey folio ", "Folio: ", "FÓLIO. ", "Folio,",
+                       "Ei, Fólio, ", "Oi Folio ", "Olá, Folio! "):
             self.assertEqual(await self.event(prefix + task, "speech"), expected)
         for prefix in ("  @FoLiO\t", "@Folio: ", "@Folio,", "@Fólio:"):
             self.assertEqual(await self.event(prefix + task + "  "), expected)

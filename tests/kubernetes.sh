@@ -168,7 +168,7 @@ kubectl -n folio-desktops wait --for=delete "$pod" --timeout=140s
 # pages with no model key and no admin viewer. No GUI should start on join.
 listener=(kubectl -n folio exec -i deployment/folio-server -c server --)
 mkdir meet
-cp "$GITHUB_WORKSPACE"/tests/meet/{call.html,participant.html,chrome,command.wav,voice.wav,server.js} meet/
+cp "$GITHUB_WORKSPACE"/tests/meet/{call.html,participant.html,chrome,command.wav,voice.wav,followup.wav,server.js} meet/
 CGO_ENABLED=0 go build -C "$GITHUB_WORKSPACE/lab/relay" -o "$PWD/meet/relay" .
 openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=localhost \
   -keyout meet/key.pem -out meet/cert.pem -days 1 2>/dev/null
@@ -356,6 +356,12 @@ meeting_trace() {
 desktop_trace() {
   kubectl -n folio-desktops exec "$pod" -c gateway -- cat /tmp/folio-provider.jsonl
 }
+check_saved_edits() {
+  local saved
+  saved=$(kubectl -n folio-desktops exec "$pod" -c desktop -- sh -ec \
+    'grep -E "Handoff complete|Blue Ocean|Green Mountain" "$HOME/Meeting notes.txt"')
+  [[ "$saved" == "$(printf '%s\n' "$@")" ]]
+}
 
 # The desktop must confirm the presentation grant after proving vision works.
 # No admin is present for either decision or the subsequent action.
@@ -368,12 +374,10 @@ meeting_trace
 presented=$("${listener[@]}" cat /tmp/meet/presented)
 desktop_trace | jq -se --argjson live "$presented" '
   map(.event) == ["vision_ready","share_and_task","plan","verify"] and .[1].at <= $live and .[2].at >= $live'
-kubectl -n folio-desktops exec "$pod" -c desktop -- sh -ec \
-  'test "$(grep -cx "Handoff complete" "$HOME/Meeting notes.txt")" = 1
-   ! grep -q "Blue Ocean" "$HOME/Meeting notes.txt"'
+check_saved_edits "Handoff complete"
 echo "The meeting AI requested sharing once. Meet received video before Freefall edited and saved the note."
 
-# Play the synthetic voice recording with the admin browser closed and no caption region.
+# Play both voice recordings with the admin browser closed and no caption region.
 # Wait for each saved echo, since /notice is written before the next chat poll.
 wait_for_call '(.chat | length) >= 7'
 jq -e '(.chat | map([.speaker,.body,.bot])) == [
@@ -385,18 +389,34 @@ jq -e '(.chat | map([.speaker,.body,.bot])) == [
   ["Folio","Folio · I’m sharing the desktop.",true],
   ["Folio","Folio · I finished the desktop task.",true]
 ]' <<<"$call"
-phase voice
-wait_for_call '(.segments | length) >= 2 and (.chat | length) >= 8'
-jq -e '(.connection.freefall.owner == "desktop") and (.connection.presentation.state == "sharing")
-  and (.segments | all(.speaker == "Google Meet" and .lang == "en" and (.event | fromjson | .[0] == "Google Meet")))
-  and (.segments[1:] | map(.body) | join(" ") | test("^hey,? f[oó]lio[,:.!?]? please write blue ocean and save[.!?]?$"; "i"))
-  and (.chat | length == 8 and .[-1].bot and .[-1].speaker == "Folio" and .[-1].body == .[-2].body
-    and .[-1].event != .[-2].event)' <<<"$call"
+check_voice_edit() {
+  local previous="$call" segments replies
+  segments=$(jq '.segments | length' <<<"$previous")
+  replies=$(jq '.chat | length' <<<"$previous")
+  phase "$1"
+  wait_for_call "(.segments | length) > $segments and (.chat | length) > $replies"
+  # Whisper can return several segments for one utterance. Require exactly
+  # the new command, one new completion, and all prior history intact.
+  jq -e --argjson previous "$previous" --arg phrase "$2" '
+    ($previous.segments | length) as $start |
+    .connection.freefall.owner == "desktop" and .connection.presentation.state == "sharing"
+    and (.connection.freefall.audio | .source == "desktop" and .batches > ($previous.connection.freefall.audio.batches // 0))
+    and .segments[:$start] == $previous.segments
+    and (.segments | all(.speaker == "Google Meet" and .lang == "en" and (.event | fromjson | .[0] == "Google Meet")))
+    and (.segments[$start:] | map(.body) | join(" ") |
+      test("^hey,? f[oó]lio[,:.!?]? please write " + $phrase + " and save[.!?]?$"; "i"))
+    and .chat[:-1] == $previous.chat
+    and (.chat | .[-1].bot and .[-1].speaker == "Folio" and .[-1].body == .[-2].body
+      and (map(.event) | length == (unique | length)))' <<<"$call"
+}
+check_voice_edit voice "Blue Ocean"
 desktop_trace | jq -se 'map(.event) == ["vision_ready","share_and_task","plan","verify","desktop_task","voice_plan","verify"]'
-kubectl -n folio-desktops exec "$pod" -c desktop -- sh -ec '
-  test "$(grep -cx "Blue Ocean" "$HOME/Meeting notes.txt")" = 1
-  test "$(grep -cx "Handoff complete" "$HOME/Meeting notes.txt")" = 1'
-echo "Whisper heard Hey Folio and Freefall saved the independent spoken edit once."
+check_saved_edits "Handoff complete" "Blue Ocean"
+check_voice_edit followup "Green Mountain"
+jq -e '.connection.freefall.audio | .source == "desktop" and (.batches | type == "number" and . >= 2)' <<<"$call"
+desktop_trace | jq -se 'map(.event) == ["vision_ready","share_and_task","plan","verify","desktop_task","voice_plan","verify","desktop_task","followup_plan","verify"]'
+check_saved_edits "Handoff complete" "Blue Ocean" "Green Mountain"
+echo "The desktop received both WebRTC commands and Freefall saved each change once."
 
 phase evidence
 wait_for_marker captured
@@ -422,7 +442,7 @@ kubectl -n folio-desktops exec "$pod" -c gateway -- timeout 30s sh -ec '
   read -r marker
   [[ "$marker" == watching ]]
   phase leave
-  jq -se 'map(.event) == ["vision_ready","share_and_task","plan","verify","desktop_task","voice_plan","verify","stop_sharing","leave"]'
+  jq -se 'map(.event) == ["vision_ready","share_and_task","plan","verify","desktop_task","voice_plan","verify","desktop_task","followup_plan","verify","stop_sharing","leave"]'
 }
 wait_for_call '.connection | .active == false and .state == "Disconnected" and .freefall.owner == "none" and .leaveReason == "Left Meet on request"'
 kubectl -n folio-desktops wait --for=delete "$pod" --timeout=60s

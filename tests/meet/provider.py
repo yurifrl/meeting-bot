@@ -5,7 +5,10 @@ import time
 
 from freefall.providers.fake import FakeProvider
 
-VOICE_TASK = "please write blue ocean and save"
+VOICE_TASKS = {
+    "please write blue ocean and save": ("voice_plan", "Blue Ocean"),
+    "please write green mountain and save": ("followup_plan", "Green Mountain"),
+}
 
 
 def record(event):
@@ -26,12 +29,14 @@ class Scripted(FakeProvider):
             # Only a real desktop planner turn carries both the original
             # request and a frame. Risk and completion checks are separate.
             text = " ".join(m.content for m in messages)
-            voice = VOICE_TASK in text.casefold()
-            if not kwargs.get("images") or not (voice or "Handoff complete" in text):
+            plans = [plan for task, plan in VOICE_TASKS.items() if task in text.casefold()]
+            if "Handoff complete" in text:
+                plans.append(("plan", "Handoff complete"))
+            if not kwargs.get("images") or len(plans) != 1:
                 raise ValueError("Missing original task or screenshot")
             if not self.calls:
-                record("voice_plan" if voice else "plan")
-                line = "Blue Ocean" if voice else "Handoff complete"
+                event, line = plans[0]
+                record(event)
                 self.scripts.insert(0, f'press ctrl+end\npress return\ntype "{line}"\npress ctrl+s\n')
             async for chunk in super().stream(messages, **kwargs):
                 yield chunk
@@ -49,7 +54,7 @@ class Scripted(FakeProvider):
                 "Stop presenting.": "stop_sharing",
                 "Leave this call.": "leave",
             }.get(payload["text"])
-            if payload["text"].casefold().rstrip(".!?") == VOICE_TASK:
+            if payload["text"].casefold().rstrip(".!?") in VOICE_TASKS:
                 choice = "desktop_task"
             expected = {"sharing": choice in ("desktop_task", "stop_sharing"), "starting": False, "pending": False}
             if not choice or kwargs.get("images") or payload["state"] != expected:

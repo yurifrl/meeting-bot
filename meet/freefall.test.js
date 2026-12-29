@@ -2,6 +2,7 @@ import { expect, mock, spyOn, test } from "bun:test";
 import { desktopBridge, meetingAI, notices } from "./freefall.js";
 import { presentationController } from "./presentation.js";
 import { runTool } from "./tools.js";
+import { transcription } from "../stream.js";
 
 const request = { tool: "share_and_task", task: "present and draw a map" };
 const words = "@Folio " + request.task;
@@ -61,6 +62,65 @@ function setup() {
     },
   };
 }
+
+test("consecutive voice requests use desktop audio and a lost decoder falls back exactly once", async () => {
+  const { bridge, ready, revoke, meeting } = setup();
+  const query = mock(async () => ({ count: 1 }));
+  const sent = mock();
+  const errors = mock();
+  const speech = transcription("room", errors, sent, query, bridge.transcribe);
+  const decoded = (text) => ({
+    language: "en",
+    segments: [{ text, start: 0, end: 1 }],
+  });
+  const who = "Google Meet";
+  const batch = (at) => {
+    speech.push({ who, at, pcm: Buffer.alloc(32000, at / 1000) });
+    return speech.flush(who);
+  };
+  const fallback = spyOn(globalThis, "fetch").mockImplementation(async () =>
+    Response.json(decoded("Fallback")),
+  );
+  try {
+    await batch(0);
+    const desktop = ready();
+    desktop.transcribe = mock()
+      .mockResolvedValueOnce(decoded("First"))
+      .mockResolvedValueOnce(decoded("Second"))
+      .mockRejectedValueOnce(Error("Speech decoder offline"))
+      .mockImplementationOnce(async () => {
+        revoke("lost");
+        return decoded("Stale");
+      });
+    await batch(1000);
+    await batch(2000);
+    expect(bridge.status.audio).toEqual({ source: "desktop", batches: 2 });
+    expect(fallback).toHaveBeenCalledTimes(1);
+    await batch(3000);
+    expect(bridge.status.audio.source).toBe("listener");
+    await batch(4000);
+    await speech.end();
+    expect(fallback.mock.calls[1][1].body).toBe(
+      desktop.transcribe.mock.calls[2][0],
+    );
+    expect(fallback.mock.calls[2][1].body).toBe(
+      desktop.transcribe.mock.calls[3][0],
+    );
+    expect(sent.mock.calls).toEqual([
+      ["Fallback", 0],
+      ["First", 1000],
+      ["Second", 2000],
+      ["Fallback", 3000],
+      ["Fallback", 4000],
+    ]);
+    expect(query).toHaveBeenCalledTimes(5);
+    expect(errors).not.toHaveBeenCalled();
+    expect(meeting).not.toHaveBeenCalled();
+    expect(desktop.execute).not.toHaveBeenCalled();
+  } finally {
+    fallback.mockRestore();
+  }
+});
 
 test("cold handoff keeps the request ID and capture time and confirms video before GUI input", async () => {
   const { bridge, meeting, ready, driver, start, notify } = setup();

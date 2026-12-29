@@ -7,7 +7,7 @@ The Kubernetes `desktop` target builds [TailRemote 2.5.1](https://github.com/Lew
 - [folio.patch](folio.patch) adds the `--folio-stream` option to the upstream executable. [stream.c](stream.c) runs TailRemote’s Wayland capture, H.264 encoder and input functions against the pod’s headless Sway display. These changes are available under AGPL-3.0.
 - [gateway.js](gateway.js) reserves two interactive `/stream` connections for admins and one independent `/presentation` connection for Meet. Each connection starts its own capture session. Readiness requires a real keyframe. Both routes authenticate the [Folio server](../desktops.js) with a random per-pod key that stays inside the cluster.
 - The [viewer](../web/desktop.js) uses WebCodecs over the existing HTTPS ingress. This replaces upstream WebRTC signaling and peer pairing for this deployment. It trades direct media delivery for a single private route that works without exposing pod IPs or adding a relay. Each viewer consumes encoder time and server bandwidth.
-- Signed-in admins can use the keyboard, pointer and clipboard directly. Freefall can drive the same screen on behalf of meeting participants. The Meet stream carries only video frames and closes if it receives input. The Google account and meeting audio stay with the separate bot.
+- Signed-in admins can use the keyboard, pointer and clipboard directly. Freefall can drive the same screen on behalf of meeting participants. The Meet stream carries only video frames and closes if it receives input. The Google account stays with the Listener. After handoff the desktop receives Meet audio through a separate authenticated request.
 
 ## Drive the desktop
 
@@ -22,6 +22,8 @@ The browser sends only what you paste. The gateway uses `wl-copy` in the pod, th
 The same image runs in two modes. The private meeting AI Deployment runs `gateway.js --meeting`, accepting only health checks and text events on the cluster network. The desktop namespace NetworkPolicy restricts ingress to the Folio server. This mode has no desktop, Google account or service account token.
 
 A private desktop pod starts on demand with two containers. Only its gateway receives the model key. The display container owns Sway and its applications. They share the Wayland and Sway sockets. The Listener authenticates each desktop request with a separate pod key.
+
+Once Freefall owns the session, the Listener sends 16 kHz mono WAV batches directly to the desktop gateway at `/speech`. The gateway checks the pod key and current handoff revision, then runs the same offline Whisper engine on loopback. The desktop returns timestamped segments. The Listener saves them once and delivers the complete utterance back to Freefall for a decision. A timeout, loss of ownership or invalid response sends the same audio to the standalone speech worker for recovery. The speech endpoint never executes commands. The audio stays in memory.
 
 The server waits for a keyframe from `/display` and a positive `/handoff` response for the current input revision. Handoff probes capture and input locally and sends a synthetic 64×64 image to the model. A handoff reuses a successful vision check for up to two minutes. Switching Freefall off clears that approval. A failed check waits two minutes before retrying. The admin can still use the screen manually. After transfer, `/events` handles decisions independently of `/tasks` so stop and leave remain responsive. Tasks carry a unique ID, original capture time, goal and presentation state. The gateway rejects stale revisions and repeated IDs.
 

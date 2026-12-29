@@ -16,7 +16,7 @@ from freefall.providers import get_provider
 MAX_BODY = 16 * 1024
 ADDRESS = {
     "chat": re.compile(r"^\s*@f[oó]lio(?:[,:]|\s+)", re.I),
-    "speech": re.compile(r"^\s*(?:hey,?\s+)?f[oó]lio(?:[,:]|[.!?]?\s+)", re.I),
+    "speech": re.compile(r"^\s*(?:(?:hey|oi|ei|olá),?\s+)?f[oó]lio(?:[,:]|[.!?]?\s+)", re.I),
 }
 ACTION = Question(
     name="meet_action",

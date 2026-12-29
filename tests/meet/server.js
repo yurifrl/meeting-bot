@@ -68,8 +68,8 @@ Bun.serve({
         return new Response(
           file(search === "?participant=1" ? "participant.html" : "call.html"),
         );
-      if (pathname === "/command.wav") return new Response(file("command.wav"));
-      if (pathname === "/voice.wav") return new Response(file("voice.wav"));
+      if (["/command.wav", "/voice.wav", "/followup.wav"].includes(pathname))
+        return new Response(file(pathname.slice(1)));
       if (
         req.method === "POST" &&
         ["/stopped", "/presented", "/ended"].includes(pathname)

@@ -235,7 +235,7 @@ window.DATA.deskdive = {
     ["Implementation map", `<div class="compare">
       <section><h3>Call and workspace</h3>
         <p><code>server.js</code> and <code>db.js</code> create the meeting. <code>runtime.js</code> and <code>meet/session.js</code> own the linked call.</p>
-        <p><code>meet/capture.js</code> captures incoming audio. <code>media.js</code>, <code>stream.js</code> and <code>speech.py</code> produce transcript segments. <code>worker.js</code> handles recording uploads and local audio streams.</p></section>
+        <p><code>meet/capture.js</code> captures incoming audio. <code>media.js</code>, <code>stream.js</code> and <code>desktop/speech.py</code> produce transcript segments. <code>worker.js</code> handles recording uploads and local audio streams.</p></section>
       <section><h3>Linux desktop</h3>
         <p><code>desktops.js</code> manages pods and proxies the viewer. <code>charts/meeting/templates/desktops.yaml</code> defines access and quota.</p>
         <p><code>desktop/sway.conf</code>, <code>desktop/stream.c</code> and <code>desktop/gateway.js</code> provide capture and input. <code>web/app.js</code> embeds <code>web/desktop.js</code>.</p></section></div>

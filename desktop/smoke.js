@@ -1,9 +1,104 @@
+import assert from "node:assert/strict";
+import { audioLimit, jsonLimit, readBody, speech } from "./speech.js";
+
 const streams = ["/stream", "/presentation"];
 const base = "http://127.0.0.1:8080";
 const meeting = process.argv[2] === "--meeting";
 const headers = meeting
   ? {}
   : { Authorization: "Bearer " + process.env.FOLIO_DESKTOP_KEY };
+
+// Four PCM samples, independent of the Listener's WAV encoder.
+const sample = Buffer.from(
+  "524946462c00000057415645666d74201000000001000100803e0000007d000002001000646174610800000000000100ffff0000",
+  "hex",
+);
+function audio(revision, body = sample, signal) {
+  return new Request(base + "/speech", {
+    method: "POST",
+    headers: {
+      ...headers,
+      "Content-Type": "audio/wav",
+      "X-Folio-Revision": String(revision),
+    },
+    body,
+    signal,
+  });
+}
+
+async function checkSpeech() {
+  const active = () => 3;
+  const authority = new AbortController();
+  const transcript = {
+    language: "en",
+    segments: [{ start: 0, end: 0.01, text: "Hello" }],
+  };
+  let sent = 0;
+  const send = async (url, options) => {
+    sent++;
+    assert.equal(url, "http://127.0.0.1:4783/");
+    assert.equal(options.method, "POST");
+    assert.equal(options.redirect, "error");
+    assert.deepEqual(options.headers, { "Content-Type": "audio/wav" });
+    assert.deepEqual(options.body, sample);
+    return Response.json({ ...transcript, extra: "local" });
+  };
+  const postAudio = (req, transport = send) =>
+    speech(req, active, authority.signal, transport);
+  for (const invalid of ["", "03", "-1", "3.5", "9007199254740992"])
+    assert.equal((await postAudio(audio(invalid))).status, 400);
+  assert.equal((await postAudio(audio(2))).status, 409);
+  assert.equal(
+    (await postAudio(audio(3, Buffer.alloc(audioLimit + 1)))).status,
+    413,
+  );
+  for (const offset of [0, 4, 8, 12, 16, 20, 22, 24, 28, 32, 34, 36, 40]) {
+    const invalid = Buffer.from(sample);
+    invalid[offset] ^= 1;
+    assert.equal((await postAudio(audio(3, invalid))).status, 400);
+  }
+  assert.equal(sent, 0);
+  const result = await postAudio(audio(3));
+  assert.equal(sent, 1);
+  assert.deepEqual(await result.json(), transcript);
+  assert.equal(result.headers.get("cache-control"), "no-store");
+  const malformed = await postAudio(audio(3), async () =>
+    Response.json({ language: "en", segments: [{ text: "partial" }] }),
+  );
+  assert.equal(malformed.status, 502);
+  assert.equal(await malformed.text(), "");
+  for (const cancel of [new AbortController(), authority]) {
+    const req = audio(
+      3,
+      sample,
+      cancel === authority ? undefined : cancel.signal,
+    );
+    let canceled;
+    const late = await postAudio(req, async (_, { signal }) => {
+      cancel.abort();
+      canceled = signal.aborted;
+      return Response.json(transcript);
+    });
+    assert.equal(canceled, true);
+    assert.equal(late.status, 409);
+    assert.equal(await late.text(), "");
+  }
+  for (const limit of [jsonLimit, audioLimit]) {
+    const chunked = new Request(base, {
+      method: "POST",
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(Buffer.alloc(limit));
+          controller.enqueue(Buffer.of(1));
+          controller.close();
+        },
+      }),
+    });
+    assert.equal(chunked.headers.has("content-length"), false);
+    assert.equal((await readBody(chunked, limit)).status, 413);
+  }
+  console.log("Desktop speech validation, revocation and body limits verified");
+}
 
 // Exercise the exact image in an offline container without a desktop key,
 // provider credentials, a compositor or mounted runtime sockets.
@@ -30,6 +125,7 @@ async function checkMeeting() {
       "/display",
       "/tasks",
       "/handoff",
+      "/speech",
     ]) {
       const method =
         streams.includes(path) || path === "/freefall" ? "GET" : "POST";
@@ -79,7 +175,9 @@ async function checkMeeting() {
   }
 }
 
-if (meeting) {
+if (meeting || process.argv[2] === "--speech") {
+  await checkSpeech();
+  if (!meeting) process.exit(0);
   await checkMeeting();
   process.exit(0);
 }
@@ -90,6 +188,7 @@ for (const path of [
   "/display",
   "/handoff",
   "/tasks",
+  "/speech",
 ]) {
   const method =
     streams.includes(path) || path === "/freefall" ? "GET" : "POST";
@@ -127,6 +226,10 @@ if (
   (await fetch(base + "/freefall", { method: "POST", headers })).status !== 405
 )
   throw Error("The legacy task endpoint still accepts requests");
+assert.equal((await fetch(base + "/speech", { headers })).status, 405);
+await post("/speech", {}, 415);
+await post("/events", { revision: 0, text: "a".repeat(jsonLimit) }, 413);
+assert.equal((await fetch(audio(initial.revision))).status, 409);
 if (process.argv[2] === "--lazy") {
   if (initial.display !== "stopped") throw Error("Premature display startup");
   for (const path of streams) {
@@ -165,6 +268,7 @@ async function verifyTasks() {
   const ack = await post("/handoff", { revision }, 200);
   if (ack.status !== "unconfigured" || ack.ready)
     throw Error("Unconfigured handoff accepted");
+  assert.equal((await fetch(audio(revision))).status, 409);
   const task = {
     revision,
     issued: Date.now(),
@@ -263,6 +367,7 @@ ws.onmessage = async ({ data }) => {
     if ((await post("/handoff", { revision }, 200)).status !== "off")
       throw Error("Disabled handoff accepted");
     await deliver(revision, "Disabled", 409);
+    assert.equal((await fetch(audio(revision))).status, 409);
   }
   if (checks.length) return ws.send(checks[0][0]);
   console.log("Freefall switch, task limits and plain-text paste verified");

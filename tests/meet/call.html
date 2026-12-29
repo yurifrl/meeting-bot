@@ -24,7 +24,10 @@
 <audio id="command" src="/command.wav" preload="auto"></audio>
 <!-- Addressed speech is played only after the first saved edit.
      say -v Samantha -r 159 -o voice.aiff 'Hey Folio, please write Blue Ocean and save.'
-     ffmpeg -i voice.aiff -ar 16000 -ac 1 -map_metadata -1 -bitexact voice.wav -->
+     say -v Samantha -r 159 -o followup.aiff 'Hey Folio, please write Green Mountain and save.'
+     for name in voice followup; do
+       ffmpeg -i "$name.aiff" -ar 16000 -ac 1 -map_metadata -1 -bitexact "$name.wav"
+     done -->
 <script>
   const chat = document.querySelector("#chat");
   const panel = document.querySelector("section");
@@ -126,9 +129,10 @@
     video.requestVideoFrameCallback(checkFrame);
   };
 
-  // The source is connected only to the sender. No speaker or captions can
-  // provide the second transcript. Relay traffic stays in this pod.
-  async function incomingTrack(path) {
+  // Both requests use one participant's track. No speaker or captions can
+  // provide these transcripts. Relay traffic stays in this pod.
+  let remote;
+  async function connectParticipant() {
     const config = {
       iceTransportPolicy: "relay",
       iceServers: [
@@ -143,10 +147,6 @@
     const receiver = new RTCPeerConnection(config);
     const ctx = new AudioContext();
     const destination = ctx.createMediaStreamDestination();
-    const source = ctx.createBufferSource();
-    const bytes = await (await fetch(path)).arrayBuffer();
-    source.buffer = await ctx.decodeAudioData(bytes);
-    source.connect(destination);
     sender.onicecandidate = ({ candidate }) =>
       candidate && receiver.addIceCandidate(candidate);
     receiver.onicecandidate = ({ candidate }) =>
@@ -158,6 +158,15 @@
     await sender.setRemoteDescription(receiver.localDescription);
     while (sender.connectionState !== "connected")
       await new Promise((resolve) => setTimeout(resolve, 100));
+    return { ctx, destination, sender, receiver };
+  }
+  async function incomingTrack(path) {
+    remote ??= connectParticipant();
+    const { ctx, destination } = await remote;
+    const source = ctx.createBufferSource();
+    const bytes = await (await fetch(path)).arrayBuffer();
+    source.buffer = await ctx.decodeAudioData(bytes);
+    source.connect(destination);
     source.start(ctx.currentTime + 0.7);
   }
   chat.onclick = () => {
@@ -181,6 +190,7 @@
       if (action === "invite") message("greeting", "Olá, Ana!", "João");
       if (action === "rtc") return incomingTrack("/command.wav");
       if (action === "voice" && handoff) return incomingTrack("/voice.wav");
+      if (action === "followup" && handoff) return incomingTrack("/followup.wav");
       if (action === "caption") {
         // After the audio overlap window, exercise the same saved-segment
         // callback that routes an addressed Whisper result to Freefall.

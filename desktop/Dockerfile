@@ -33,6 +33,14 @@ RUN tar xzf /tmp/freefall.tar.gz --strip-components=1 && \
  /usr/local/lib/freefall/python/bin/python3 -I -m pip install --no-cache-dir --no-compile \
  --only-binary=:all: --no-binary=freefall .
 
+# Use the same offline engine in the desktop gateway and the standalone Listener.
+FROM freefall-python AS voice
+ARG MODEL=base
+ENV HF_HOME=/opt/models HF_HUB_DISABLE_TELEMETRY=1 HF_HUB_DISABLE_XET=1
+COPY requirements.txt /tmp/speech.txt
+RUN /usr/local/lib/freefall/python/bin/python3 -I -m pip install --no-cache-dir --no-compile --only-binary=:all: -r /tmp/speech.txt && \
+    /usr/local/lib/freefall/python/bin/python3 -I -c 'import os; from faster_whisper import WhisperModel; WhisperModel(os.environ["MODEL"],device="cpu",compute_type="int8")'
+
 FROM base AS desktop
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
  sway swaybg grim wtype ca-certificates dbus-daemon fuzzel mousepad thunar netsurf-gtk galculator drawing \
@@ -80,14 +88,15 @@ EOF
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/
 COPY --from=native /src/build/tailremote /usr/local/bin/
 COPY --from=native /src/LICENSE /src/THIRD_PARTY_LICENSES.md /usr/share/doc/tailremote/
-COPY --from=freefall-python /usr/local/lib/freefall /usr/local/lib/freefall
+COPY --from=voice /usr/local/lib/freefall /usr/local/lib/freefall
+COPY --from=voice /opt/models /opt/models
 COPY --from=freefall-python /src/LICENSE /usr/share/doc/freefall/LICENSE
 RUN tailremote --version
 ENV HOME=/home/ubuntu XDG_RUNTIME_DIR=/tmp/folio-runtime XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway \
  WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman GDK_BACKEND=wayland
 WORKDIR /home/ubuntu
 COPY --chmod=755 start-gateway.sh test.sh /opt/folio/
-COPY boot.sh sway.conf gateway.js agent.py test_agent.py intake.py test_intake.py smoke.js /opt/folio/
+COPY boot.sh sway.conf gateway.js speech.js speech.py test_speech.py agent.py test_agent.py intake.py test_intake.py smoke.js /opt/folio/
 USER 1000:1000
 ENTRYPOINT ["/usr/bin/tini","--"]
 CMD ["bash","/opt/folio/boot.sh"]

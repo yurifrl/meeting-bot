@@ -52,7 +52,7 @@ jobs:
             docker run --rm --network none "$TAG" /usr/local/lib/freefall/python/bin/python3 -B /opt/folio/test_agent.py
             docker run --rm --network none "$TAG" /usr/local/lib/freefall/python/bin/python3 -B /opt/folio/test_intake.py
             docker run --rm --network none "$TAG" bun /opt/folio/smoke.js --meeting
-            docker run --name folio-sway --network none --memory 768m --cpus 1 -e FOLIO_DESKTOP_KEY=disposable-build-test "$TAG" /opt/folio/test.sh
+            docker run --name folio-sway --network none --memory 1536m --cpus 2 -e FOLIO_DESKTOP_KEY=disposable-build-test "$TAG" /opt/folio/test.sh
           fi
           docker push "$TAG"
       - name: Collect synthetic GUI frames
