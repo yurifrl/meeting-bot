@@ -94,6 +94,23 @@ class IntakeTest(unittest.IsolatedAsyncioTestCase):
             "share_screen", "stop_sharing", "start_desktop", "leave", "desktop_task", "share_and_task"
         ])
 
+    async def test_compound_chat_uses_one_decision_before_and_after_handoff(self):
+        task = "Sort the table by date, save it and share your screen with this call."
+        for starting, pending in [(True, False), (True, True), (False, False)]:
+            context = {"sharing": False, "starting": starting, "pending": pending}
+            for choice in ("share_and_task", "desktop_task"):
+                self.provider.return_value = FakeProvider(script=decision(choice))
+                result = await self.event("@Folio " + task, context=context)
+                # The model alone grants presentation, even for the same input.
+                self.assertEqual(result, {"tool": choice, "task": task})
+                (call,) = self.provider.return_value.calls
+                payload = json.loads(call["messages"][-1].content)
+                self.assertEqual(payload["text"], task)
+                self.assertEqual(payload["state"], context)
+                (question,) = payload["questions"]
+                rules = question["instructions"]
+                self.assertLess(rules.index("share_and_task"), rules.index("desktop_task"))
+
     async def test_context_does_not_authorize_sharing_or_rewrite_a_control(self):
         for sharing, starting in ((True, False), (False, True), (False, False)):
             context = {"sharing": sharing, "starting": starting}

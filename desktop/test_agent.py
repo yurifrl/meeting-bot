@@ -192,6 +192,27 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(agent, "run", Display()):
             self.assertEqual(await agent.perform("Try", Model('done "ok"\n'), agent.Desktop()), "error")
 
+    async def test_finished_turn_prevents_planned_duplicate(self):
+        display = Display()
+        model = Model('type "A"\n', 'type "A"\n', 'done "Edited"\n')
+        with patch.object(agent, "run", display):
+            result = await agent.perform("Type A once", model, agent.Desktop())
+        self.assertEqual(result, "done")
+        self.assertEqual(display.calls, [(("wtype", "-"), "A")])
+        self.assertEqual(model.judgments.count("step_done"), 1)
+        self.assertNotIn("repeat_input", model.judgments)
+
+    async def test_retyping_requires_separate_evidence_even_within_one_turn(self):
+        for probability, copies in [(0.1, 1), (0.99, 2)]:
+            display = Display()
+            model = Model('type "One"\ntype "One\\n"\n', 'done "Edited"\n', probability=probability)
+            request = "Type One twice" if copies == 2 else "Type One once"
+            with patch.object(agent, "run", display):
+                result = await agent.perform(request, model, agent.Desktop())
+            self.assertEqual(result == "done", copies == 2)
+            self.assertEqual(model.judgments.count("repeat_input"), 1)
+            self.assertEqual(len(display.calls), copies)
+
     async def test_visual_risk_failure_never_grants_input(self):
         for score in [4, "invalid"]:
             display = Display()

@@ -25,7 +25,9 @@ A private desktop pod starts on demand with two containers. Only its gateway rec
 
 The server waits for a keyframe from `/display` and a positive `/handoff` response for the current input revision. Handoff probes capture and input locally and sends a synthetic 64×64 image to the model. A handoff reuses a successful vision check for up to two minutes. Switching Freefall off clears that approval. A failed check waits two minutes before retrying. The admin can still use the screen manually. After transfer, `/events` handles decisions independently of `/tasks` so stop and leave remain responsive. Tasks carry a unique ID, original capture time, goal and presentation state. The gateway rejects stale revisions and repeated IDs.
 
-[Freefall](https://github.com/walidboulanouar/freefall/tree/v0.3.2) handles requests inside this pod. [Intake](intake.py) checks whether the utterance is addressed to Folio. A model selects a meeting tool or passes the original request to the [vision agent](agent.py). The agent uses screenshots and general keyboard and pointer actions. A claimed success needs an action, visual change and final screen check. The admin form uses the same vision agent.
+[Freefall](https://github.com/walidboulanouar/freefall/tree/v0.3.2) handles requests inside this pod. [Intake](intake.py) checks whether the utterance is addressed to Folio. A model selects a meeting tool, passes the original request to the [vision agent](agent.py), or does both when explicitly asked to present and work. The agent uses screenshots and general keyboard and pointer actions. The admin form uses the same vision agent.
+
+After a turn changes the screen, Freefall checks whether the goal is already visible before letting the next turn act. Success requires an action, a visual change and a positive screen check. Typing the same text again within a task requires a separate visual judgment that the request calls for another copy. If the model cannot confirm that, the task stops.
 
 Use **Super+Space** to find apps, **Alt+Tab** to switch and **Super+F** for full screen. Manual input interrupts automation. See [model setup and privacy](../meet/README.md#computer-use).
 
