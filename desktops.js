@@ -132,12 +132,16 @@ export function kubernetesPods(namespace) {
   };
 }
 
-function available(entry) {
-  return entry?.ip && entry.state === "ready" && entry.clients.size < 2;
+function available(entry, presentation = false) {
+  return (
+    entry?.ip &&
+    entry.state === "ready" &&
+    (presentation ? !entry.presenter : entry.clients.size < 2)
+  );
 }
 
-function openStream(entry) {
-  const upstream = new WebSocket("ws://" + entry.ip + ":" + port + "/stream", {
+function openStream(entry, path) {
+  const upstream = new WebSocket("ws://" + entry.ip + ":" + port + path, {
     headers: { Authorization: "Bearer " + entry.key },
   });
   upstream.binaryType = "arraybuffer";
@@ -204,6 +208,7 @@ export function desktopPool(
   function expire(entry) {
     revoke(entry, "lost");
     entry.ip = null;
+    entry.presenter?.close();
     for (const client of entry.clients) client.close(1000, "Desktop stopped");
     entry.clients.clear();
   }
@@ -429,23 +434,23 @@ export function desktopPool(
       if (!server.upgrade(req, { data: { entry, valid } }))
         return new Response(null, { status: 400 });
     },
-    // A presenter receives the same keyframe flag and H.264 unit as the canvas.
-    // Only the unsubscribe function leaves the pool, never the socket or key.
+    // Meet owns its own read-only connection even when both admin slots are full.
     subscribe(id, onFrame, onEnd) {
       const entry = desired.get(id);
-      if (!available(entry)) throw Error("Desktop stream unavailable");
+      if (!available(entry, true)) throw Error("Desktop stream unavailable");
       const ip = entry.ip;
-      const upstream = openStream(entry);
+      const upstream = openStream(entry, "/presentation");
       const client = { close };
-      entry.clients.add(client);
+      entry.presenter = client;
       function close() {
-        if (!entry.clients.delete(client)) return;
+        if (entry.presenter !== client) return;
+        entry.presenter = undefined;
         upstream.close();
         onEnd();
       }
       upstream.onerror = upstream.onclose = close;
       upstream.onmessage = ({ data }) => {
-        if (!entry.clients.has(client)) return;
+        if (entry.presenter !== client) return;
         if (desired.get(id) !== entry || entry.ip !== ip) return close();
         if (data instanceof ArrayBuffer) onFrame(data);
       };
@@ -466,7 +471,7 @@ export const desktopSockets = {
   open(client) {
     const { entry, valid } = client.data;
     if (!valid() || !available(entry)) return client.close(1008);
-    const upstream = openStream(entry);
+    const upstream = openStream(entry, "/stream");
     entry.clients.add(client);
     client.data.upstream = upstream;
     upstream.onmessage = ({ data }) => {

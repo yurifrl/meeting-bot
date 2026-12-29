@@ -482,6 +482,9 @@ if (!external && !meeting) {
   if (display !== "ready") throw Error("Desktop unavailable");
 }
 
+// A Meet presentation has its own capture slot, independent of admin viewers.
+const streams = { "/stream": 0, "/presentation": 0 };
+
 Bun.serve({
   port: 8080,
   hostname: "0.0.0.0",
@@ -509,12 +512,14 @@ Bun.serve({
       server.timeout(req, path === "/handoff" ? 20 : 190);
       return deliver(req, path);
     }
-    if (path !== "/stream") return new Response(null, { status: 403 });
+    if (!Object.hasOwn(streams, path))
+      return new Response(null, { status: 403 });
     if (display !== "ready") return new Response(null, { status: 409 });
-    if (server.pendingWebSockets >= 2)
+    if (streams[path] >= (path === "/stream" ? 2 : 1))
       return new Response(null, { status: 429 });
-    if (!server.upgrade(req, { data: {} }))
+    if (!server.upgrade(req, { data: { path } }))
       return new Response(null, { status: 400 });
+    streams[path]++;
   },
   websocket: meeting
     ? undefined
@@ -524,10 +529,12 @@ Bun.serve({
         backpressureLimit: 4194304,
         closeOnBackpressureLimit: true,
         async open(ws) {
-          ws.data.viewer = new AbortController();
-          const proc = (ws.data.proc = start());
-          ws.subscribe("freefall");
+          if (ws.data.path === "/stream") {
+            ws.data.viewer = new AbortController();
+            ws.subscribe("freefall");
+          }
           try {
+            const proc = (ws.data.proc = start());
             for await (const packet of frames(proc)) {
               if (ws.sendBinary(packet) === 0) break;
             }
@@ -538,7 +545,11 @@ Bun.serve({
           }
         },
         message(ws, line) {
-          if (typeof line !== "string" || /[\r\n\0]/.test(line))
+          if (
+            !ws.data.viewer ||
+            typeof line !== "string" ||
+            /[\r\n\0]/.test(line)
+          )
             return ws.close(1008);
           if (line.startsWith("paste ")) return paste(ws, line.slice(6));
           if (
@@ -561,8 +572,9 @@ Bun.serve({
           input.flush();
         },
         close(ws) {
-          ws.data.viewer.abort();
-          stop(ws.data.proc);
+          streams[ws.data.path]--;
+          ws.data.viewer?.abort();
+          if (ws.data.proc) stop(ws.data.proc);
         },
       },
 });

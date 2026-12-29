@@ -1,4 +1,4 @@
-const url = "ws://127.0.0.1:8080/stream";
+const streams = ["/stream", "/presentation"];
 const base = "http://127.0.0.1:8080";
 const meeting = process.argv[2] === "--meeting";
 const headers = meeting
@@ -25,14 +25,14 @@ async function checkMeeting() {
     if (!health?.ok || !(await health.json()).ok)
       throw Error("Meeting gateway unavailable");
     for (const path of [
-      "/stream",
+      ...streams,
       "/freefall",
       "/display",
       "/tasks",
       "/handoff",
     ]) {
       const method =
-        path === "/stream" || path === "/freefall" ? "GET" : "POST";
+        streams.includes(path) || path === "/freefall" ? "GET" : "POST";
       if ((await fetch(base + path, { method })).status !== 404)
         throw Error("Unexpected meeting route " + path);
     }
@@ -84,14 +84,15 @@ if (meeting) {
   process.exit(0);
 }
 for (const path of [
-  "/stream",
+  ...streams,
   "/freefall",
   "/events",
   "/display",
   "/handoff",
   "/tasks",
 ]) {
-  const method = path === "/stream" || path === "/freefall" ? "GET" : "POST";
+  const method =
+    streams.includes(path) || path === "/freefall" ? "GET" : "POST";
   if ((await fetch(base + path, { method })).status !== 403)
     throw Error("Unprotected desktop endpoint " + path);
 }
@@ -128,8 +129,10 @@ if (
   throw Error("The legacy task endpoint still accepts requests");
 if (process.argv[2] === "--lazy") {
   if (initial.display !== "stopped") throw Error("Premature display startup");
-  if ((await fetch(base + "/stream", { headers })).status !== 409)
-    throw Error("Dormant display accepted a stream");
+  for (const path of streams) {
+    if ((await fetch(base + path, { headers })).status !== 409)
+      throw Error("Dormant display accepted " + path);
+  }
   const ordinary = await deliver(
     initial.revision,
     "Meeting discussion",
@@ -189,9 +192,42 @@ async function verifyTasks() {
   );
 }
 
-const ws = new WebSocket(url, { headers });
-ws.binaryType = "arraybuffer";
+function capture(path) {
+  const socket = new WebSocket("ws://127.0.0.1:8080" + path, { headers });
+  socket.binaryType = "arraybuffer";
+  return new Promise((resolve, reject) => {
+    socket.onclose = () => reject(Error("Could not open " + path));
+    socket.onmessage = ({ data }) => {
+      const packet = new Uint8Array(data);
+      if (packet[0] !== 1 || packet.length < 1000)
+        return reject(Error("Missing TailRemote keyframe on " + path));
+      console.log("TailRemote keyframe", path, packet.length);
+      socket.onmessage = null;
+      resolve(socket);
+    };
+  });
+}
+
+async function rejectInput(socket, input) {
+  const { promise, resolve } = Promise.withResolvers();
+  socket.onclose = resolve;
+  socket.send(input);
+  if ((await promise).code !== 1008)
+    throw Error("Presentation did not reject input");
+}
+
 setTimeout(() => process.exit(1), 30000);
+const ws = await capture("/stream");
+const second = await capture("/stream");
+const presentation = await capture("/presentation");
+let leakedStatus = false;
+presentation.onmessage = ({ data }) => {
+  if (typeof data === "string") leakedStatus = true;
+};
+for (const path of streams) {
+  if ((await fetch(base + path, { headers })).status !== 429)
+    throw Error("Missing connection limit on " + path);
+}
 const checks = [
   ["freefall status", "freefall unconfigured"],
   ["freefall run Arrange these windows by height", "freefall unconfigured"],
@@ -209,36 +245,43 @@ const checks = [
   ],
   ["freefall status", "freefall unconfigured"],
 ];
-let frame = false;
 ws.onmessage = async ({ data }) => {
-  if (!frame) {
-    const packet = new Uint8Array(data);
-    if (packet[0] !== 1 || packet.length < 1000) process.exit(1);
-    console.log("TailRemote keyframe", packet.length);
-    frame = true;
-  } else {
-    if (typeof data !== "string") return;
-    const [request, expected] = checks.shift();
-    if (data !== expected) {
-      console.error(
-        "Desktop check failed",
-        request.split(" ")[0],
-        expected,
-        data,
-      );
-      process.exit(1);
-    }
-    if (request === "freefall off") {
-      const { enabled, revision } = await state();
-      if (enabled) throw Error("Freefall did not switch off");
-      if ((await post("/handoff", { revision }, 200)).status !== "off")
-        throw Error("Disabled handoff accepted");
-      await deliver(revision, "Disabled", 409);
-    }
+  if (typeof data !== "string") return;
+  const [request, expected] = checks.shift();
+  if (data !== expected) {
+    console.error(
+      "Desktop check failed",
+      request.split(" ")[0],
+      expected,
+      data,
+    );
+    process.exit(1);
+  }
+  if (request === "freefall off") {
+    const { enabled, revision } = await state();
+    if (enabled) throw Error("Freefall did not switch off");
+    if ((await post("/handoff", { revision }, 200)).status !== "off")
+      throw Error("Disabled handoff accepted");
+    await deliver(revision, "Disabled", 409);
   }
   if (checks.length) return ws.send(checks[0][0]);
   console.log("Freefall switch, task limits and plain-text paste verified");
   await verifyTasks();
+  const { revision } = await state();
+  await rejectInput(presentation, "freefall off");
+  // The presentation slot must reopen while both admin viewers stay connected.
+  await rejectInput(await capture("/presentation"), "key 1 0 KeyA");
+  if (leakedStatus || (await state()).revision !== revision)
+    throw Error("Presentation received desktop status or changed input state");
+  const closed = Promise.withResolvers();
+  second.onclose = closed.resolve;
+  second.close();
+  await closed.promise;
+  (await capture("/stream")).close();
+  console.log(
+    "Two admin viewers and a reserved read-only Meet stream verified",
+  );
   ws.close();
   process.exit(0);
 };
+ws.send(checks[0][0]);

@@ -5,9 +5,9 @@ The Kubernetes `desktop` target builds [TailRemote 2.5.1](https://github.com/Lew
 ## How it runs
 
 - [folio.patch](folio.patch) adds the `--folio-stream` option to the upstream executable. [stream.c](stream.c) runs TailRemote’s Wayland capture, H.264 encoder and input functions against the pod’s headless Sway display. These changes are available under AGPL-3.0.
-- [gateway.js](gateway.js) starts a capture session for each viewer, up to two per desktop. Readiness requires a real keyframe. The gateway accepts a random per-pod key from the [Folio server](../desktops.js). The key stays inside the cluster.
+- [gateway.js](gateway.js) reserves two interactive `/stream` connections for admins and one independent `/presentation` connection for Meet. Each connection starts its own capture session. Readiness requires a real keyframe. Both routes authenticate the [Folio server](../desktops.js) with a random per-pod key that stays inside the cluster.
 - The [viewer](../web/desktop.js) uses WebCodecs over the existing HTTPS ingress. This replaces upstream WebRTC signaling and peer pairing for this deployment. It trades direct media delivery for a single private route that works without exposing pod IPs or adding a relay. Each viewer consumes encoder time and server bandwidth.
-- Signed-in admins can use the keyboard, pointer and clipboard directly. Freefall can drive the same screen on behalf of meeting participants. A presentation in Meet is read-only. The Google account and meeting audio stay with the separate bot.
+- Signed-in admins can use the keyboard, pointer and clipboard directly. Freefall can drive the same screen on behalf of meeting participants. The Meet stream carries only video frames and closes if it receives input. The Google account and meeting audio stay with the separate bot.
 
 ## Drive the desktop
 

@@ -285,7 +285,7 @@ function interceptStreams() {
   return { streams, restore: () => spy.mockRestore() };
 }
 
-test("presenter receives only video and shares the two admin slots", async () => {
+test("Meet has a dedicated video stream even when both admin slots are full", async () => {
   const { pool, pods } = setup();
   const frame = new Uint8Array([1, 0, 0, 0, 1]).buffer;
   const video = mock(),
@@ -300,22 +300,28 @@ test("presenter receives only video and shares the two admin slots", async () =>
   await pool.reconcile();
   const { streams, restore } = interceptStreams();
   const admin = { sendText: mock(() => 1), close: mock() };
+  const second = { sendText: mock(() => 1), close: mock() };
   const server = {
     upgrade(_, { data }) {
-      admin.data = data;
-      desktopSockets.open(admin);
+      const client = admin.data ? second : admin;
+      client.data = data;
+      desktopSockets.open(client);
       return true;
     },
   };
   try {
+    pool.upgrade(id, {}, server, () => true);
+    pool.upgrade(id, {}, server, () => true);
+    expect(streams.map((s) => s.url)).toEqual(
+      Array(2).fill("ws://10.244.0.9:8080/stream"),
+    );
     const unsubscribe = pool.subscribe(id, video, end);
-    const [upstream] = streams;
-    expect(upstream.url).toBe("ws://10.244.0.9:8080/stream");
+    const upstream = streams[2];
+    expect(upstream.url).toBe("ws://10.244.0.9:8080/presentation");
     expect(upstream.headers.Authorization).toBe(
       "Bearer " + pod.spec.containers[0].env[0].value,
     );
     expect(upstream.binaryType).toBe("arraybuffer");
-    pool.upgrade(id, {}, server, () => true);
     expect(() => pool.subscribe(id, video, end)).toThrow("unavailable");
     expect(pool.upgrade(id, {}, server, () => true).status).toBe(403);
     upstream.onmessage({ data: frame });
@@ -346,10 +352,16 @@ test("presenter receives only video and shares the two admin slots", async () =>
     expect(video).toHaveBeenCalledTimes(1);
     expect(end).toHaveBeenCalledTimes(1);
     expect(upstream.close).toHaveBeenCalledTimes(1);
-    expect(admin.data.entry.clients.size).toBe(1);
+    expect(admin.data.entry.clients.size).toBe(2);
+    const stop = pool.subscribe(id, video, end);
+    upstream.onclose();
+    streams[3].onmessage({ data: frame });
+    expect(video).toHaveBeenCalledTimes(2);
+    stop();
   } finally {
     restore();
     if (admin.data) desktopSockets.close(admin);
+    if (second.data) desktopSockets.close(second);
   }
 });
 
