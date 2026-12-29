@@ -17,7 +17,7 @@ async function fixture(sql) {
   const schema = await Bun.file(
     new URL("../schema.sql", import.meta.url),
   ).text();
-  for (const table of ["invite_devices", "meet_invites"])
+  for (const table of ["invite_devices", "meet_invites", "meet_chat"])
     await sql.unsafe(
       schema.match(new RegExp(`create table if not exists ${table}[^;]+;`))[0],
     );
@@ -43,7 +43,10 @@ async function fixture(sql) {
       lock: meetingLock(),
       enabled: () => true,
       now: () => clock.now,
-      status: (id) => ({ active: rooms.some((room) => room.id === id) }),
+      status: (id) => ({
+        active: rooms.some((room) => room.id === id),
+        admitted: rooms.some((room) => room.id === id && room.admitted),
+      }),
       connect: (room) => rooms.push(room),
     });
   let invite = start();
@@ -115,10 +118,17 @@ test("concurrent invitations share a Listener and replay stays blocked after res
   const states = await Promise.all(
     results.map(async (r) => (await r.json()).state),
   );
-  expect(states.sort()).toEqual(["active", "duplicate", "requested"]);
+  expect(states.sort()).toEqual(["duplicate", "pending", "requested"]);
   expect(rooms).toHaveLength(1);
   const first = rooms[0];
-  expect(first).toMatchObject({ code, invitation: { body: command } });
+  expect(first).toMatchObject({ code, invited: true });
+  expect(await sql`select event,body from meet_chat`).toEqual([
+    { event: "first", body: command },
+  ]);
+  first.admitted = true;
+  expect(await (await send({ event: "after-admission" })).json()).toEqual({
+    state: "active",
+  });
   restart();
   expect(await (await send()).json()).toEqual({ state: "duplicate" });
   expect(await (await send({ event: "second" })).json()).toEqual({

@@ -192,6 +192,7 @@ async function runMeeting(
           dataset: {
             messageId: step.id ?? String(polls.length),
             senderName: step.sender ?? "Ana",
+            isSelf: step.self,
           },
           querySelector: () => ({ innerText: step.text }),
         });
@@ -333,7 +334,7 @@ test("only approved notices reach a live meeting and their echoes never become r
   ]);
 });
 
-test("admission records the invitation once and acknowledges new invitations without running tools", async () => {
+test("admission acknowledges the saved invitation without storing it again or running tools", async () => {
   const invitation = {
     event: "invitation",
     body: "@folio join meeting",
@@ -344,12 +345,13 @@ test("admission records the invitation once and acknowledges new invitations wit
       {
         at: 0,
         state: "Waiting for admission",
-        onPoll: (s) => (s.invitation = invitation),
+        onPoll: (s) => (s.invited = true),
       },
       { at: 500, onPoll: (s) => expect(s.saveChat).not.toHaveBeenCalled() },
       { at: 1250, id: invitation.event, text: invitation.body },
       { at: 2000 },
-      { at: 2750 },
+      // This history row only appeared after the panel had settled.
+      { at: 2750, text: "@Folio leave" },
       { at: 3500, text: "@Folio Join Meeting" },
       { at: 4250 },
       { at: 5000 },
@@ -359,7 +361,6 @@ test("admission records the invitation once and acknowledges new invitations wit
   );
   expect(sent).toEqual([notices.joined, notices.joined]);
   expect(s.saveChat.mock.calls.map(([row]) => row)).toEqual([
-    { ...invitation, ms: 0, bot: false },
     expect.objectContaining({
       event: "sent-1",
       body: notices.joined,
@@ -393,7 +394,7 @@ test("a duplicate, a failed chat write, and self messages cannot run tools", asy
       { at: 750 },
       { at: 2250, text: "@Folio duplicate" },
       { at: 3000, text: "@Folio failed" },
-      { at: 3750, text: "@Folio self", sender: "Você" },
+      { at: 3750, text: "@Folio self", sender: "Você", self: "true" },
       { at: 4500, text: "@Folio fresh" },
       { at: 5250, done: true },
     ],

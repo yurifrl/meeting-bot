@@ -1,3 +1,4 @@
+import { readChatRow } from "../meet/chat.js";
 import { isInvitation } from "../meet/invitation.js";
 
 // Require a local send gesture. Chat history, other participants and page
@@ -5,9 +6,12 @@ import { isInvitation } from "../meet/invitation.js";
 export function sending(event, field) {
   if (
     !event.isTrusted ||
+    event.defaultPrevented ||
     !field ||
     field.disabled ||
     field.readOnly ||
+    field.getAttribute("aria-disabled") === "true" ||
+    field.closest("[data-message-id]") ||
     !field.getClientRects().length ||
     !isInvitation(field.value) ||
     field.value.length > 64
@@ -27,6 +31,15 @@ export function sending(event, field) {
       )
     );
   const button = event.target?.closest?.("button,[role=button]");
+  if (
+    event.type !== "click" ||
+    !button ||
+    !button.getClientRects().length ||
+    button.disabled ||
+    button.getAttribute("aria-disabled") === "true" ||
+    button.closest("[data-message-id]")
+  )
+    return false;
   let panel = field.closest(
     "form,section,[data-panel-id],[role=complementary],[role=region],[role=dialog]",
   );
@@ -43,19 +56,16 @@ export function sending(event, field) {
       }
     }
   }
+  const label = button.ariaLabel || button.dataset.tooltip || button.innerText;
   return (
-    event.type === "click" &&
-    !!button &&
-    !button.disabled &&
-    button.getAttribute("aria-disabled") !== "true" &&
     !!panel?.contains(button) &&
     /^(send( (a )?message( to everyone)?)?|enviar( (uma )?mensagem( para todos)?)?)$/i.test(
-      button.ariaLabel || button.dataset.tooltip || "",
+      label?.trim() || "",
     )
   );
 }
 
-export function confirmation(messages, before, body, parse) {
+export function confirmation(messages, before, body) {
   const anchor = before.at(-1);
   const index = anchor
     ? messages.findIndex((n) => n.dataset.messageId === anchor)
@@ -64,12 +74,17 @@ export function confirmation(messages, before, body, parse) {
   for (const node of messages.slice(index + 1)) {
     if (
       before.includes(node.dataset.messageId) ||
-      node.closest("[data-is-self]")?.dataset.isSelf === "false"
+      !node.getClientRects().length
     )
       continue;
-    const row = parse(node, "You");
-    // Some Meet layouts omit sender metadata on the local participant's rows.
-    if (row?.body.trim() === body && (row.bot || row.speaker === "Participant"))
+    const self = node.closest("[data-is-self]")?.dataset.isSelf;
+    const row = readChatRow(node, "You", null);
+    // Meet can omit the author's label on a local echo. A display name
+    // such as "You" or "Participant" never proves a row belongs to us.
+    if (
+      row?.body.trim() === body &&
+      (self === "true" || (self == null && row.speaker === null))
+    )
       return row.event;
   }
 }

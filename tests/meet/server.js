@@ -64,10 +64,10 @@ Bun.serve({
         </div>`);
     if (hostname === "myaccount.google.com") return html("CI Listener");
     if (hostname === "meet.google.com") {
-      if (pathname === "/aaa-bbbb-ccc" && search === "?participant=1")
-        return new Response(file("participant.html"));
       if (pathname === "/aaa-bbbb-ccc" || pathname === "/ddd-eeee-fff")
-        return new Response(file("call.html"));
+        return new Response(
+          file(search === "?participant=1" ? "participant.html" : "call.html"),
+        );
       if (pathname === "/command.wav") return new Response(file("command.wav"));
       if (pathname === "/voice.wav") return new Response(file("voice.wav"));
       if (

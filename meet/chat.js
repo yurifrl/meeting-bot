@@ -1,7 +1,11 @@
 // Shared by the Listener and the participant extension. This runs inside Meet,
 // where "You" refers to the owner of that tab. Read names from the row or its
 // sender group, never by splitting participant-controlled message text.
-export function readChatRow(node, selfName = "Folio") {
+export function readChatRow(
+  node,
+  selfName = "Folio",
+  unknownName = "Participant",
+) {
   const event = node.dataset.messageId;
   const body = node.querySelector(
     '[jsname="dTKtvb"],[data-message-text]',
@@ -29,21 +33,24 @@ export function readChatRow(node, selfName = "Folio") {
   ).trim();
   const self =
     node.dataset.isSelf ?? node.closest?.("[data-is-self]")?.dataset?.isSelf;
-  const bot = self == null ? /^(you|você)$/i.test(name) : self === "true";
+  const bot = self === "true";
   const speaker = bot
     ? selfName
-    : name && name.length <= 200 && !name.includes("\0")
-      ? name
-      : "Participant";
+    : !name
+      ? unknownName
+      : name.length <= 200 && !name.includes("\0")
+        ? name
+        : "Participant";
   return { event, speaker, body, bot };
 }
 
 // Ignore the initial history and late backfills. The sender waits for this
 // same boundary before announcing that Folio is ready to receive replies.
-export function readChat(readRow = readChatRow) {
+export function readChat(readRow = readChatRow, welcome) {
   const cursor = (window.folioChat ??= {
     seen: new Set(),
     sent: new Set(),
+    welcome,
     retry: 0,
   });
   const now = Date.now();
@@ -113,9 +120,17 @@ export function readChat(readRow = readChatRow) {
     if (!row && !settling) continue;
     cursor.seen.add(id);
     if (!row) continue;
-    const echo = cursor.sent.delete(row.body.trim());
-    if (settling && !echo) continue;
-    if (echo && row.speaker === "Participant") {
+    const self =
+      node.dataset.isSelf ?? node.closest?.("[data-is-self]")?.dataset?.isSelf;
+    const echo =
+      self !== "false" &&
+      (row.bot || /^(you|você|participant)$/i.test(row.speaker)) &&
+      cursor.sent.delete(row.body.trim());
+    // On an invited call the first acknowledgement marks where live replies
+    // start, even when the history itself only appears several seconds later.
+    if (echo && row.body.trim() === cursor.welcome) delete cursor.welcome;
+    if ((settling || cursor.welcome) && !echo) continue;
+    if (echo) {
       row.bot = true;
       row.speaker = "Folio";
     }

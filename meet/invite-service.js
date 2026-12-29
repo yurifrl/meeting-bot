@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { isInvitation } from "./invitation.js";
-import { createIn } from "../db.js";
+import { appendChat, createIn } from "../db.js";
 
 const digest = (token) => createHash("sha256").update(token).digest("hex");
 const result = (state, status = 200) =>
@@ -120,16 +120,27 @@ export function inviteService({
             code,
           ));
         await tx`update meet_invites set meeting=${id} where code=${code} and event=${event}`;
+        // The invitation happened before admission. Keep it even if Google
+        // denies entry or the Listener is interrupted while signing in.
+        if (!live)
+          await appendChat(tx, id, {
+            event,
+            body,
+            speaker: "Inviting participant",
+            ms: 0,
+            bot: false,
+          });
         return { id, existing: !!live };
       });
       if (!accepted) return result("duplicate");
-      if (accepted.existing) return result("active");
+      if (accepted.existing)
+        return result(status(accepted.id).admitted ? "active" : "pending");
       await connect({
         id: accepted.id,
         created: now(),
         code,
         source: "local",
-        invitation: { event, body, speaker: "Inviting participant", ms: 0 },
+        invited: true,
       });
       return result("requested", 202);
     });

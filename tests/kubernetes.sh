@@ -194,23 +194,26 @@ participant() {
   "${listener[@]}" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/bun AGENT_BROWSER_NO_VERSION_CHECK=1 \
     agent-browser --session ci-participant "$@"
 }
-participant --executable-path /tmp/meet/chrome --extension /tmp/meet/extension \
-  --args '--headless=new,--no-sandbox,--disable-dev-shm-usage' open https://folio.syscd.space/login
-participant wait 'input[type=password]'
-# Keep the disposable password off the kubectl command line and out of logs.
-printf '[["fill","input[type=password]","%s"],["click","button"]]' "$password" | \
-  participant batch --bail --json --omit-command >/dev/null 2>&1
-participant wait --url 'https://folio.syscd.space/'
-participant open https://folio.syscd.space/invitations
-participant wait '#pairBrowser:enabled'
-participant click '#pairBrowser'
-participant wait --fn 'document.querySelector("output").textContent.startsWith("Paired")'
-participant open 'https://meet.google.com/aaa-bbbb-ccc?participant=1'
-participant fill 'textarea[data-panel-focus-target]' '@folio join meeting'
-participant press Enter
-participant wait --fn 'document.querySelector("[role=status]")?.textContent.startsWith("Invitation sent")'
-participant close
-echo "The packaged Chrome extension paired and invited Folio from a trusted Enter in Meet chat."
+invite_in_chrome() {
+  participant --executable-path /tmp/meet/chrome --extension /tmp/meet/extension \
+    --args '--headless=new,--no-sandbox,--disable-dev-shm-usage' open https://folio.syscd.space/login
+  participant wait 'input[type=password]'
+  # Keep the disposable password off the kubectl command line and out of logs.
+  printf '[["fill","input[type=password]","%s"],["click","button"]]' "$password" | \
+    participant batch --bail --json --omit-command >/dev/null 2>&1
+  participant wait --url 'https://folio.syscd.space/'
+  participant open https://folio.syscd.space/invitations
+  participant wait '#pairBrowser:enabled'
+  participant click '#pairBrowser'
+  participant wait --fn 'document.querySelector("output").textContent.startsWith("Paired")'
+  participant open "https://meet.google.com/$1?participant=1"
+  participant fill 'textarea[data-panel-focus-target]' '@folio join meeting'
+  participant press Enter
+  participant wait --fn 'document.querySelector("[role=status]")?.textContent.startsWith("Invitation sent")'
+  participant close
+  echo "The packaged Chrome extension paired and invited Folio from a trusted Enter in Meet chat."
+}
+invite_in_chrome aaa-bbbb-ccc
 
 # A different paired browser cannot replay the same event, even after leave.
 device=$(api --json "$pair" "$url/invitation-devices" | jq -er .token)
@@ -334,10 +337,17 @@ echo "The invitation started exactly one Listener. Replays after leaving and rev
 kubectl -n folio-desktops create secret generic folio-freefall --from-literal=OPENROUTER_API_KEY=fixture-only
 kubectl -n folio-desktops rollout restart deployment/folio-meeting-ai
 kubectl -n folio-desktops rollout status deployment/folio-meeting-ai --timeout=90s
-phase listen
-meeting=$(api --json '{"title":"CI handoff","link":"https://meet.google.com/ddd-eeee-fff"}' "$url/meetings" | jq -er .)
+phase lobby
+invite_in_chrome ddd-eeee-fff
+meeting=$(api "$url/meetings" | jq -er 'select(length == 3) | .[0].id')
 pod="pod/folio-$meeting"
+wait_for_call '.connection.state == "Waiting for admission"'
+jq -e '(.connection.admitted == false) and (.segments|length == 0) and .desktop == "stopped"
+  and (.chat|map([.body,.bot])) == [["@folio join meeting",false]]' <<<"$call"
+phase listen
 check_audio 1
+wait_for_call '(.chat|length) == 2 and .chat[1].bot'
+echo "Folio saved the invitation before admission and only replied after admission."
 
 meeting_trace() {
   kubectl -n folio-desktops exec deployment/folio-meeting-ai -- cat /tmp/folio-provider.jsonl |
@@ -365,8 +375,10 @@ echo "The meeting AI requested sharing once. Meet received video before Freefall
 
 # Play the synthetic voice recording with the admin browser closed and no caption region.
 # Wait for each saved echo, since /notice is written before the next chat poll.
-wait_for_call '(.chat | length) >= 5'
+wait_for_call '(.chat | length) >= 7'
 jq -e '(.chat | map([.speaker,.body,.bot])) == [
+  ["Inviting participant","@folio join meeting",false],
+  ["Folio","Folio · I’ve joined. I’m listening and transcribing.",true],
   ["Ana","@Folio: Share your screen and add Handoff complete to the open document, then save it.",false],
   ["Folio","Folio · Starting the desktop. I’ll let you know when it’s ready.",true],
   ["Folio","Folio · The desktop is ready.",true],
@@ -374,12 +386,12 @@ jq -e '(.chat | map([.speaker,.body,.bot])) == [
   ["Folio","Folio · I finished the desktop task.",true]
 ]' <<<"$call"
 phase voice
-wait_for_call '(.segments | length) >= 2 and (.chat | length) >= 6'
+wait_for_call '(.segments | length) >= 2 and (.chat | length) >= 8'
 jq -e '(.connection.freefall.owner == "desktop") and (.connection.presentation.state == "sharing")
   and (.segments | all(.speaker == "Google Meet" and .lang == "en" and (.event | fromjson | .[0] == "Google Meet")))
   and (.segments[1:] | map(.body) | join(" ") | test("^hey,? f[oó]lio[,:.!?]? please write blue ocean and save[.!?]?$"; "i"))
-  and (.chat | length == 6 and .[5].bot and .[5].speaker == "Folio" and .[5].body == .[4].body
-    and .[5].event != .[4].event)' <<<"$call"
+  and (.chat | length == 8 and .[-1].bot and .[-1].speaker == "Folio" and .[-1].body == .[-2].body
+    and .[-1].event != .[-2].event)' <<<"$call"
 desktop_trace | jq -se 'map(.event) == ["vision_ready","share_and_task","plan","verify","desktop_task","voice_plan","verify"]'
 kubectl -n folio-desktops exec "$pod" -c desktop -- sh -ec '
   test "$(grep -cx "Blue Ocean" "$HOME/Meeting notes.txt")" = 1

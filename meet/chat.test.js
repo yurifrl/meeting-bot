@@ -109,6 +109,10 @@ test("read sender metadata, never participant text or a surrounding button", () 
   });
   row.closest = () => null;
   expect(readChatRow(row).speaker).toBe("Participant");
+  expect(readChatRow(row, "You", null).speaker).toBeNull();
+  row.dataset.senderName = "You";
+  expect(readChatRow(row)).toMatchObject({ speaker: "You", bot: false });
+  delete row.dataset.senderName;
   row.dataset.isSelf = "true";
   expect(readChatRow(row)).toMatchObject({ speaker: "Folio", bot: true });
   expect(readChatRow(row, "You").speaker).toBe("You");

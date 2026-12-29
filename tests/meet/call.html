@@ -1,19 +1,22 @@
 <!doctype html>
 <meta charset="utf-8" />
 <title>Folio test call</title>
-<button aria-label="Leave call">Leave</button>
-<button aria-label="People">2</button>
-<button id="present" aria-label="Present now">Present</button>
-<video muted playsinline></video>
-<div data-participant-id="test">Speaker</div>
-<button id="chat" aria-label="Chat with everyone" aria-expanded="false">
-  Chat
-</button>
-<section hidden>
-  <div data-message-id="history"><p data-message-text>@Folio leave</p></div>
-  <textarea data-panel-focus-target></textarea>
-  <button aria-label="Send a message" disabled>Send</button>
-</section>
+<button id="request" hidden>Ask to join</button>
+<main>
+  <button aria-label="Leave call">Leave</button>
+  <button aria-label="People">2</button>
+  <button id="present" aria-label="Present now">Present</button>
+  <video muted playsinline></video>
+  <div data-participant-id="test">Speaker</div>
+  <button id="chat" aria-label="Chat with everyone" aria-expanded="false">
+    Chat
+  </button>
+  <section hidden>
+    <div data-message-id="history"><p data-message-text>@Folio leave</p></div>
+    <textarea data-panel-focus-target></textarea>
+    <button aria-label="Send a message" disabled>Send</button>
+  </section>
+</main>
 <!-- Play once through the private speaker and once through a WebRTC peer.
      The recording has no wake word. It must never launch an app.
      espeak-ng -v en-us -s 128 -w full.wav 'Hey Folio, open a browser.'
@@ -22,13 +25,27 @@
 <!-- Addressed speech is played only after the first saved edit.
      say -v Samantha -r 159 -o voice.aiff 'Hey Folio, please write Blue Ocean and save.'
      ffmpeg -i voice.aiff -ar 16000 -ac 1 -map_metadata -1 -bitexact voice.wav -->
-<audio id="voice" src="/voice.wav" preload="auto"></audio>
 <script>
   const chat = document.querySelector("#chat");
   const panel = document.querySelector("section");
   const field = panel.querySelector("textarea");
   const send = panel.querySelector("button");
   const handoff = location.pathname === "/ddd-eeee-fff";
+  if (handoff) {
+    const request = document.querySelector("#request");
+    const call = document.querySelector("main");
+    call.hidden = true;
+    request.hidden = false;
+    request.onclick = () => {
+      request.hidden = true;
+      const waiting = setInterval(async () => {
+        const phase = await fetch("/phase", { cache: "no-store" });
+        if ((await phase.text()).trim() !== "listen") return;
+        clearInterval(waiting);
+        call.hidden = false;
+      }, 250);
+    };
+  }
   const requests = {
     invite: "@Folio join meeting",
     request: "@Folio open a browser",
@@ -111,7 +128,7 @@
 
   // The source is connected only to the sender. No speaker or captions can
   // provide the second transcript. Relay traffic stays in this pod.
-  async function incomingTrack() {
+  async function incomingTrack(path) {
     const config = {
       iceTransportPolicy: "relay",
       iceServers: [
@@ -127,7 +144,7 @@
     const ctx = new AudioContext();
     const destination = ctx.createMediaStreamDestination();
     const source = ctx.createBufferSource();
-    const bytes = await (await fetch("/command.wav")).arrayBuffer();
+    const bytes = await (await fetch(path)).arrayBuffer();
     source.buffer = await ctx.decodeAudioData(bytes);
     source.connect(destination);
     sender.onicecandidate = ({ candidate }) =>
@@ -162,9 +179,8 @@
       }
       phase = action;
       if (action === "invite") message("greeting", "Olá, Ana!", "João");
-      if (action === "rtc") return incomingTrack();
-      if (action === "voice" && handoff)
-        return document.querySelector("#voice").play();
+      if (action === "rtc") return incomingTrack("/command.wav");
+      if (action === "voice" && handoff) return incomingTrack("/voice.wav");
       if (action === "caption") {
         // After the audio overlap window, exercise the same saved-segment
         // callback that routes an addressed Whisper result to Freefall.

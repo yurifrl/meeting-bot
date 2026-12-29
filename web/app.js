@@ -13,6 +13,7 @@ let m,
   docKey = "",
   feedKey = "",
   nameKey = "",
+  stale = false,
   busy = false;
 function toast(t) {
   $("output").hidden = false;
@@ -21,11 +22,26 @@ function toast(t) {
   toastTimer = setTimeout(() => ($("output").hidden = true), 4000);
 }
 window.onunhandledrejection = (e) => toast(e.reason.message);
+function setStale(value) {
+  if (stale === value) return;
+  stale = value;
+  $("#syncWarning").hidden = !stale;
+  for (const button of document.querySelectorAll(
+    "#end, #edit, #add, #confirm, #extra",
+  ))
+    button.disabled = stale;
+  // Keep pending controls' disabled states and iframe sessions intact.
+  for (const panel of document.querySelectorAll(
+    "#live, #desktopPanel, #board, #input, #startCall",
+  ))
+    panel.inert = stale;
+  if (m) renderMeetTools();
+}
 async function api(path, data, signal) {
   const r = await fetch(
     "/" + path,
     data === undefined
-      ? {}
+      ? { cache: "no-store", signal: AbortSignal.timeout(6000) }
       : {
           method: "POST",
           signal,
@@ -34,8 +50,31 @@ async function api(path, data, signal) {
         },
   );
   if (r.status === 401) location.replace("/login");
-  if (!r.ok) throw Error((await r.text()).slice(0, 120) || "Request failed");
+  if (!r.ok) {
+    const error = Error((await r.text()).slice(0, 120) || "Request failed");
+    error.status = r.status;
+    throw error;
+  }
   return r.json();
+}
+// Retry reads only. A failed write may already have reached the server.
+async function read(path) {
+  let delay = 1200;
+  for (;;) {
+    try {
+      return await api(path);
+    } catch (error) {
+      if (
+        error.status &&
+        error.status < 500 &&
+        ![408, 429].includes(error.status)
+      )
+        throw error;
+      setStale(true);
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      delay = Math.min(delay * 2, 10000);
+    }
+  }
 }
 const post = (op, data = {}) => api(m.id + "/" + op, data);
 const time = (ms) =>
@@ -66,7 +105,7 @@ function dialog(title, value, extra, save, alt) {
 }
 const form = $("#newForm");
 const directMeet = new URLSearchParams(location.search).get("new") === "meet";
-const { localCalls, meetOnly, desktops, admin, google } = await api("runtime");
+const { localCalls, meetOnly, desktops, admin, google } = await read("runtime");
 function updateForm() {
   const meet =
     localCalls &&
@@ -117,7 +156,7 @@ if (!localCalls) {
 }
 form.onsubmit = async (e) => {
   e.preventDefault();
-  if ($("#startCall").disabled) return;
+  if ($("#startCall").disabled || stale) return;
   const link = form.elements.link.value.trim();
   const title =
     form.elements.title.value.trim() ||
@@ -376,9 +415,9 @@ function renderMeetTools() {
   share.hidden = state === "sharing" || stopping;
   stop.hidden =
     !starting && !stopping && state !== "sharing" && state !== "error";
-  share.disabled = starting || stopping || leaving;
-  stop.disabled = stopping || leaving;
-  leave.disabled = leaving;
+  share.disabled = stale || starting || stopping || leaving;
+  stop.disabled = stale || stopping || leaving;
+  leave.disabled = stale || leaving;
   share.textContent = starting ? "Starting…" : "Share screen";
   stop.textContent = stopping ? "Stopping…" : "Stop sharing";
   leave.textContent = leaving ? "Leaving…" : "Leave Meet";
@@ -436,7 +475,7 @@ function freefallState(state) {
   $("#freefallPrivacy").hidden = !ready;
   $("#feed").toggleAttribute("data-freefall", ready);
   run.disabled = command.disabled = !ready;
-  if (!enabled) command.value = "";
+  if (state === "off") command.value = "";
   result.textContent =
     state === "unconfigured"
       ? "Freefall needs a vision model and API key. You can still control the desktop manually."
@@ -718,9 +757,10 @@ async function refresh() {
   if (busy) return;
   busy = true;
   try {
-    const list = await api("meetings");
+    const list = await read("meetings");
     const id = location.hash.slice(1) || list[0]?.id;
     if (!id) {
+      setStale(false);
       if ($(".rail").hidden) return;
       $("h1").textContent = "Your first meeting";
       $("#status").textContent = "Local workspace";
@@ -760,7 +800,7 @@ async function refresh() {
       }
       $("#mobile").value = id;
     }
-    m = await api(id);
+    m = await read(id);
     if ($(".rail").hidden) {
       // The first invitation can arrive while the new meeting form is open.
       for (const n of meetingPanels) n.hidden = false;
@@ -773,6 +813,7 @@ async function refresh() {
     }
     render();
     await renderSession();
+    setStale(false);
   } finally {
     busy = false;
   }

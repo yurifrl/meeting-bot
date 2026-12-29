@@ -14,7 +14,7 @@ To invite Folio from Meet chat, open [Meet invitations](https://folio.syscd.spac
 
 Only the inviting browser needs pairing. A Listener outside a call cannot read its chat. The extension waits for you to send the invitation and for Meet to show it in chat. It sends Folio the room code, invitation text, message ID and timestamp. The pairing grants permission to request admission for 30 days. Revoke all paired browsers from the invitations page. Developers can build the same unpacked extension with `bun --no-env-file extension/build.js`.
 
-Tell participants before inviting Folio. Once admitted, Folio saves the invitation, new chat messages and its replies in the meeting’s **Chat** section in admin. Chat history from before admission is excluded. A fresh invitation can bring Folio back after it leaves.
+Tell participants before inviting Folio. The invitation appears in **Meet chat** in admin while Folio waits for admission. Wait for Folio’s arrival message in Meet before sending requests. This gives the Listener a boundary between earlier chat history and new messages. Admin shows the new messages and Folio’s replies. A fresh invitation can bring Folio back after it leaves.
 
 Once the Listener is admitted, say “Hey Folio” followed by a request, or send `@Folio` followed by a request in Meet chat. Use your own words. Ask it to sort a list in the open document, present its screen, stop presenting or leave the meeting. The admin page can stay closed.
 

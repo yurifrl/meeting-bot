@@ -61,6 +61,9 @@ export async function monitor(
   let failure = "Google sign-in could not complete.";
   let navigationFailures = 0;
   const outbox = [];
+  let welcomeDue;
+  const unconfirmed =
+    "Meet did not confirm Folio’s arrival message. Chat requests are paused until it appears.";
   // Only fixed product copy can enter the page. The regular poll owns all
   // browser I/O, so a notification cannot race login, capture or shutdown.
   s.notify = (text) => {
@@ -115,7 +118,7 @@ export async function monitor(
   const poll = async (stop) => {
     const chat =
       !stop && s.admitted && s.saveChat
-        ? `if (!result.done) { try { result.chat = (${readChat})(${readChatRow}); } catch {} }`
+        ? `if (!result.done) { try { result.chat = (${readChat})(${readChatRow}, ${JSON.stringify(s.invited ? notices.joined : null)}); result.awaitingWelcome = !!window.folioChat.welcome; } catch {} }`
         : "";
     const readSpeech =
       s.admitted && canCaption
@@ -170,6 +173,14 @@ export async function monitor(
     } = sample;
     // An exception during click leaves delivery uncertain. Never send twice.
     if (notice && (noticeHandled || --notice.attempts === 0)) outbox.shift();
+    if (sample.awaitingWelcome && capturedAt > welcomeDue) {
+      s.errors.chat ??= unconfirmed;
+    } else if (
+      sample.awaitingWelcome === false &&
+      s.errors.chat === unconfirmed
+    ) {
+      delete s.errors.chat;
+    }
     s.otherParticipants = otherParticipants;
     if (authFailed) {
       s.errors.meet =
@@ -262,8 +273,10 @@ export async function monitor(
       if (await poll(false)) break;
       if (!s.admitted && !s.stopped && admittedStates.includes(s.state)) {
         s.admitted = true;
-        if (s.invitation && isInvitation(s.invitation.body))
-          recordChat({ ...s.invitation, bot: false }, s.start);
+        if (s.invited) {
+          s.notify(notices.joined);
+          welcomeDue = Date.now() + 10000;
+        }
         failure = "Meet speaker capture could not start.";
         readMonitor = s.speaker?.capture(() => {
           s.errors.playback =

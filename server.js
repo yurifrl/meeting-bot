@@ -276,6 +276,10 @@ async function route(req, tailnet, server) {
           const room = await activeRoom(db, m.code, status);
           if (room && room.id !== id)
             return error("Folio is already connecting or in this Meet", 409);
+          if (invite) {
+            const [invitation] = await db`select 1 from meet_invites where meeting=${id} limit 1`;
+            m.invited = !!invitation;
+          }
         }
         if (op === "retry") await disconnect(id);
         await connect(m, desktops);

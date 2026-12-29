@@ -231,7 +231,7 @@ export async function connect(m, desktops) {
     };
     if (process.env.FOLIO_ADMIN_ORIGIN) {
       s.saveChat = (row) => appendChat(db, m.id, row);
-      s.invitation = m.invitation;
+      s.invited = m.invited;
     }
     sessions.set(m.id, s);
     s.meet = monitorMeet(s, m.code, desktops);
