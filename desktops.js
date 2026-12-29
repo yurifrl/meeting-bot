@@ -9,6 +9,7 @@ const nameFor = (id) => prefix + id;
 
 export function desktopPod(id, image, key) {
   const runtime = { name: "XDG_RUNTIME_DIR", value: "/tmp/folio/runtime" };
+  const affinity = process.env.FOLIO_DESKTOP_AFFINITY;
   const common = {
     image,
     imagePullPolicy: "IfNotPresent",
@@ -36,6 +37,7 @@ export function desktopPod(id, image, key) {
       annotations: { "kubectl.kubernetes.io/default-container": "desktop" },
     },
     spec: {
+      ...(affinity && { affinity: JSON.parse(affinity) }),
       automountServiceAccountToken: false,
       enableServiceLinks: false,
       restartPolicy: "Never",
@@ -360,13 +362,13 @@ export function desktopPool(
         continue;
       }
       entry.state = "starting";
-      const pod = desktopPod(id, image, entry.key);
-      if (switchedOff.has(id))
-        pod.spec.containers[0].env.push({
-          name: "FOLIO_FREEFALL_OFF",
-          value: "1",
-        });
       try {
+        const pod = desktopPod(id, image, entry.key);
+        if (switchedOff.has(id))
+          pod.spec.containers[0].env.push({
+            name: "FOLIO_FREEFALL_OFF",
+            value: "1",
+          });
         await pods.create(pod);
       } catch {
         // A per-pod rejection (quota, admission) must leave other rooms live.

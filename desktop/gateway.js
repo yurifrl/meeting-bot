@@ -258,7 +258,7 @@ let queued = 0;
 async function classify(data, signal) {
   const { source, text, context = { sharing: false, starting: false } } = data;
   if (
-    !["chat", "speech"].includes(source) ||
+    !["chat", "speech", "admin_voice"].includes(source) ||
     typeof text !== "string" ||
     !text.trim() ||
     text.includes("\0") ||

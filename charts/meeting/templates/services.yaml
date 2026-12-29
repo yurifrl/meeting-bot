@@ -30,6 +30,10 @@ spec:
       {{- if has $name (list "server" "speech") }}
       {{- include "meeting.spread" $ | nindent 6 }}
       {{- end }}
+      {{- if and (eq $name "speech") $.Values.speechAffinity }}
+      affinity:
+        {{- toYaml $.Values.speechAffinity | nindent 8 }}
+      {{- end }}
       {{- if $admin }}
       serviceAccountName: {{ $id }}
       automountServiceAccountToken: true
@@ -92,6 +96,10 @@ spec:
               value: {{ required "desktopImage is required" $.Values.desktopImage | quote }}
             - name: FOLIO_DESKTOP_NAMESPACE
               value: "{{ $.Release.Namespace }}-desktops"
+          {{- with $.Values.speechAffinity }}
+            - name: FOLIO_DESKTOP_AFFINITY
+              value: {{ . | mustToJson | quote }}
+          {{- end }}
           {{- if $.Values.meetingAIEnabled }}
             - name: FOLIO_MEETING_AI
               value: "http://{{ $.Release.Name }}-meeting-ai.{{ $.Release.Namespace }}-desktops.svc:8080"

@@ -8,6 +8,12 @@ The Listener keeps transcribing while the **meeting AI** handles requests. When 
 
 The [TailRemote desktop](desktop/README.md) opens in the admin page. Its headless Sway display streams H.264 through Folio’s authenticated WebSocket. Use a browser with H.264 WebCodecs support. Click the desktop to type, or tap **Keyboard** on a touchscreen. Use **Paste** or Ctrl/⌘+V for plain text. People watching the share can see any text you paste.
 
+### Talk to Folio from admin
+
+Open the active Meet workspace over HTTPS. After the Listener joins, tap **Talk to Folio**, allow microphone access, speak your request and tap **Send voice**. You can skip the wake word here. Each recording stops after 20 seconds and waits for you to send or cancel it. Switching tabs or meetings discards an unsent clip. The page shows what Folio heard separately from the task result.
+
+Folio sends the recording to the active speech decoder and passes the text to the meeting AI or Freefall. The recording stays out of Meet and the saved transcript. People in Meet can see status messages and changes to a shared desktop. If your Meet microphone is also live, Meet can still hear you separately.
+
 ### Use Folio inside Google Meet
 
 To invite Folio from Meet chat, open [Meet invitations](https://folio.syscd.space/invitations) on the tailnet. Download and extract the extension, open `chrome://extensions`, enable Developer mode and choose **Load unpacked**. Select the extracted folder. Reload the invitations page, click **Pair this browser** and reopen your Meet tab. Send `@folio join meeting` in that tab. Admit Folio if Google prompts you.

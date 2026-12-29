@@ -58,7 +58,8 @@ sleep 2
 url=https://localhost:8443
 [[ "$(curl --cacert cert.pem -sS -o /dev/null -w '%{http_code}' "$url/runtime")" == 401 ]]
 open_admin() {
-  agent-browser --executable-path "$(command -v google-chrome)" --args "--ignore-certificate-errors-spki-list=$pin" open "$url"
+  agent-browser --executable-path "$(command -v google-chrome)" \
+    --args "--ignore-certificate-errors-spki-list=$pin${1:+,$1}" open "$url"
   agent-browser fill 'input[type=password]' "$password"
   agent-browser click 'button'
 }
@@ -421,12 +422,61 @@ echo "The desktop received both WebRTC commands and Freefall saved each change o
 phase evidence
 wait_for_marker captured
 "${listener[@]}" cat /tmp/meet/frame.png > "$RUNNER_TEMP/folio-meet-video-1280x720.png"
-open_admin
+# Only now open admin. Trim "Hey Folio" in the pause before "please" and
+# pad the recording so Chrome can start capture and won't loop the phrase.
+python3 - <<'PY'
+import wave
+with wave.open("meet/voice.wav", "rb") as clip, wave.open("admin.wav", "wb") as mic:
+    assert (clip.getframerate(), clip.getsampwidth(), clip.getnchannels()) == (16000, 2, 1)
+    mic.setparams(clip.getparams())
+    clip.setpos(14000)
+    mic.writeframes(bytes(24000) + clip.readframes(clip.getnframes()) + bytes(20 * 32000))
+PY
+open_admin "--use-fake-device-for-media-stream,--use-fake-ui-for-media-stream,--use-file-for-fake-audio-capture=$RUNNER_TEMP/admin.wav"
 agent-browser set viewport 1440 1040
 agent-browser wait --fn 'document.querySelector("#desktop")?.contentDocument?.querySelector("canvas[data-live]") && !document.querySelector("#stopSharing").hidden' --timeout 45000
 agent-browser wait --fn 'document.querySelector("#meetToolStatus").textContent.includes("Speech decoded on desktop")' --timeout 15000
 check_chat_ui
 agent-browser screenshot "$RUNNER_TEMP/folio-handoff-1440x1040.png"
+
+# Observe Chrome's actual tracks so cancelling must release the microphone.
+agent-browser wait '#voicePanel:not([hidden]) #voiceButton:enabled'
+agent-browser eval '(() => {
+  const devices = navigator.mediaDevices;
+  const capture = devices.getUserMedia.bind(devices);
+  window.micTracks = [];
+  devices.getUserMedia = async options => {
+    const stream = await capture(options);
+    micTracks.push(...stream.getAudioTracks());
+    return stream;
+  };
+  window.voiceUploads = () => performance.getEntriesByType("resource")
+    .filter(entry => entry.name.endsWith("/voice"));
+})()'
+record_admin() {
+  agent-browser click '#voiceButton'
+  agent-browser wait --fn "micTracks.length === $1 && micTracks.at(-1).readyState === 'live' &&
+    !document.querySelector('#voiceCancel').hidden &&
+    document.querySelector('#voiceButton:enabled')?.textContent.trim() === 'Send voice'"
+}
+record_admin 1
+# The fake microphone plays 2.75 seconds of audio, including leading silence.
+agent-browser batch --bail "wait 4000" "click #voiceButton"
+agent-browser wait --fn 'micTracks[0].readyState === "ended" &&
+  voiceUploads().length === 1 && voiceUploads()[0].responseStatus === 202 &&
+  /Folio heard “please write blue ocean and save[.!?]?”/i.test(document.querySelector("#voiceStatus").textContent)' --timeout 60000
+meet_segments=$(jq '.segments' <<<"$call")
+wait_for_call '(.chat | length) >= 10'
+jq -e --argjson saved "$meet_segments" '.segments == $saved and .connection.freefall.owner == "desktop"
+  and (.chat | length == 10 and .[-1].bot and .[-1].body == .[-2].body and .[-1].event != .[-2].event)' <<<"$call"
+check_saved_edits "Handoff complete" "Blue Ocean" "Green Mountain" "Blue Ocean"
+agent-browser screenshot "$RUNNER_TEMP/folio-admin-voice-1440x1040.png"
+record_admin 2
+agent-browser click '#voiceCancel'
+agent-browser wait --fn 'micTracks[1].readyState === "ended" && document.querySelector("#voiceCancel").hidden &&
+  document.querySelector("#voiceButton:enabled")?.textContent.trim() === "Talk to Folio" && voiceUploads().length === 1'
+desktop_trace | jq -se 'map(.event) == ["vision_ready","share_and_task","plan","verify","desktop_task","voice_plan","verify","desktop_task","followup_plan","verify","desktop_task","voice_plan","verify"]'
+echo "Admin speech without a wake word saved one edit and stayed out of the Meet transcript. Cancelling the next capture released the mic without uploading."
 agent-browser close
 
 phase stop
@@ -443,7 +493,7 @@ kubectl -n folio-desktops exec "$pod" -c gateway -- timeout 30s sh -ec '
   read -r marker
   [[ "$marker" == watching ]]
   phase leave
-  jq -se 'map(.event) == ["vision_ready","share_and_task","plan","verify","desktop_task","voice_plan","verify","desktop_task","followup_plan","verify","stop_sharing","leave"]'
+  jq -se 'map(.event) == ["vision_ready","share_and_task","plan","verify","desktop_task","voice_plan","verify","desktop_task","followup_plan","verify","desktop_task","voice_plan","verify","stop_sharing","leave"]'
 }
 wait_for_call '.connection | .active == false and .state == "Disconnected" and .freefall.owner == "none" and .leaveReason == "Left Meet on request"'
 kubectl -n folio-desktops wait --for=delete "$pod" --timeout=60s

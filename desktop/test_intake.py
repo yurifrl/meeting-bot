@@ -36,6 +36,15 @@ class IntakeTest(unittest.IsolatedAsyncioTestCase):
     async def event(self, text, source="chat", **fields):
         return await self.run_script(json.dumps({"source": source, "text": text, **fields}).encode())
 
+    async def test_only_explicit_admin_recordings_work_without_a_wake_word(self):
+        task = "Add a new column to the table."
+        self.assertEqual(await self.event(task, "speech"), {})
+        self.assertEqual(await self.event(task, "chat"), {})
+        self.provider.assert_not_called()
+        for text in (task, "Hey Folio, " + task):
+            self.assertEqual(await self.event(text, "admin_voice"),
+                             {"tool": "desktop_task", "task": task})
+
     async def test_ordinary_content_never_reaches_a_provider(self):
         for source, text in [
             ("chat", "we mentioned @Folio elsewhere"),

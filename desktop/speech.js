@@ -23,7 +23,7 @@ export async function readBody(req, limit) {
 
 // Accept only the canonical mono, 16 kHz PCM16 header emitted by media.wav.
 // The desktop image has no reason to decode arbitrary media containers.
-function validWav(bytes) {
+export function validWav(bytes) {
   return (
     bytes.length > 44 &&
     bytes.length % 2 === 0 &&

@@ -84,7 +84,7 @@ async def classify(raw):
         if (
             not isinstance(data, dict)
             or data.keys() not in ({"source", "text"}, {"source", "text", "context"})
-            or data["source"] not in ADDRESS
+            or (data["source"] != "admin_voice" and data["source"] not in ADDRESS)
             or not isinstance(data["text"], str) or "\0" in data["text"]
         ):
             return {"status": "error"}
@@ -98,8 +98,14 @@ async def classify(raw):
                 return {"status": "error"}
             context.setdefault("pending", False)
         text = data["text"]
-        match = ADDRESS[data["source"]].match(text)
-        if not match or not (task := text[match.end():].strip()):
+        # A deliberate, authenticated push-to-talk already addresses Folio.
+        # Always require an explicit address for ambient Meet speech and chat.
+        direct = data["source"] == "admin_voice"
+        match = ADDRESS["speech" if direct else data["source"]].match(text)
+        if not direct and not match:
+            return {}
+        task = text[match.end():].strip() if match else text.strip()
+        if not task:
             return {}
         # The gateway limits JavaScript strings to 1,000 UTF-16 code units.
         if len(task.encode("utf-16-le")) > 2000:

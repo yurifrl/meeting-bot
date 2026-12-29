@@ -1,6 +1,7 @@
 import { monitor } from "./meet/session.js";
 import { startSpeaker } from "./meet/audio.js";
 import { installTools, runTool } from "./meet/tools.js";
+import { adminVoice } from "./meet/admin-voice.js";
 import { transcription } from "./stream.js";
 import { db, appendChat } from "./db.js";
 import { speechFrame } from "./media.js";
@@ -280,6 +281,10 @@ export async function connect(m, desktops) {
 }
 export function meetingTool(id, name) {
   return runTool(sessions.get(id), name);
+}
+export function meetingVoice(id, req, valid) {
+  const s = sessions.get(id);
+  return adminVoice(s, req, () => sessions.get(id) === s && valid());
 }
 export function status(id) {
   const s = sessions.get(id);

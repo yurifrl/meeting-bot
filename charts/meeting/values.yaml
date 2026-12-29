@@ -1,5 +1,7 @@
 image: folio:dev
 speechImage: ""
+# Kubernetes affinity shared by the speech service and on-demand desktop pods.
+speechAffinity: {}
 desktopImage: ""
 # Published together with the exact image pair. Legacy pins cannot run --meeting.
 meetingAIEnabled: false

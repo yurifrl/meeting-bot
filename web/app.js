@@ -1,3 +1,5 @@
+import { voiceRecorder } from "./voice.js";
+
 const $ = (s) => document.querySelector(s);
 const el = (tag, text) => {
   const n = document.createElement(tag);
@@ -46,7 +48,7 @@ async function api(path, data, signal) {
           method: "POST",
           signal,
           headers: { "X-Studio": "1" },
-          body: data instanceof File ? data : JSON.stringify(data),
+          body: data instanceof Blob ? data : JSON.stringify(data),
         },
   );
   if (r.status === 401) location.replace("/login");
@@ -104,6 +106,9 @@ function dialog(title, value, extra, save, alt) {
   $("#value").select();
 }
 const form = $("#newForm");
+const voice = voiceRecorder($("#voicePanel"), (id, wav) =>
+  api(id + "/voice", wav, AbortSignal.timeout(115000)),
+);
 const directMeet = new URLSearchParams(location.search).get("new") === "meet";
 const { localCalls, meetOnly, desktops, admin, google } = await read("runtime");
 function updateForm() {
@@ -123,6 +128,7 @@ function updateForm() {
         : "Create workspace";
 }
 $("#new").onclick = () => {
+  voice.discard();
   $("#explain").textContent = "";
   updateForm();
   $("#createDialog").showModal();
@@ -197,6 +203,7 @@ $("#copy").onclick = async () => {
   toast(meetOnly ? "Private link copied" : "Local link copied");
 };
 $("#end").onclick = async () => {
+  voice.discard();
   if (
     confirm(
       desktops
@@ -400,6 +407,14 @@ function renderMeetTools() {
     !active ||
     !admitted ||
     presentation?.state === "closed";
+  const available =
+    !meetTools.hidden &&
+    !stale &&
+    pendingTool?.name !== "leave" &&
+    freefall?.state &&
+    !["off", "unconfigured"].includes(freefall.state) &&
+    !["off", "unconfigured"].includes(desktopSwitch);
+  voice.show(available ? m.id : null);
   if (meetTools.hidden) return;
   const share = $("#shareScreen");
   const stop = $("#stopSharing");
@@ -421,10 +436,7 @@ function renderMeetTools() {
   share.textContent = starting ? "Starting…" : "Share screen";
   stop.textContent = stopping ? "Stopping…" : "Stop sharing";
   leave.textContent = leaving ? "Leaving…" : "Leave Meet";
-  $("#meetTasks").hidden =
-    freefall?.state !== "ready" ||
-    desktopSwitch === "off" ||
-    desktopSwitch === "unconfigured";
+  $("#meetTasks").hidden = !available || freefall.state !== "ready";
   const message = [
     presentation?.error || (state === "sharing" && "Desktop visible in Meet"),
     freefall?.audio?.source === "desktop" && "Speech decoded on desktop",
@@ -468,6 +480,7 @@ function freefallState(state) {
   const enabled = ready || state === "unconfigured";
   // TailRemote reports the switch state after decoding its first frame.
   desktopSwitch = state;
+  renderMeetTools();
   $("#freefall").hidden = state === "disconnected";
   toggle.disabled = false;
   toggle.textContent = enabled ? "Freefall on" : "Freefall off";

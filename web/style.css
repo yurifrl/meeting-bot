@@ -489,7 +489,8 @@ button:disabled {
 #room[hidden] {
   display: none;
 }
-#meetTools .row {
+#meetTools .row,
+#voicePanel .row {
   justify-content: flex-start;
   flex-wrap: wrap;
   margin-bottom: 5px;
@@ -501,6 +502,39 @@ button:disabled {
   display: inline-block;
   color: var(--pine);
   user-select: all;
+}
+#voicePanel {
+  margin-top: 12px;
+}
+#voicePanel button {
+  min-height: 44px;
+}
+#voiceButton {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+  color: var(--pine);
+  border-color: #b2cea7;
+}
+#voicePanel[data-recording] #voiceButton {
+  background: var(--pine);
+  color: white;
+}
+#voicePanel[data-recording] #voiceTime::before {
+  content: "";
+  display: inline-block;
+  background: #ad3731;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 5px;
+}
+#voiceTime {
+  font-variant-numeric: tabular-nums;
+}
+#voiceStatus {
+  color: var(--ink);
+  overflow-wrap: anywhere;
 }
 #desktopPanel {
   padding: 12px 4% 0;

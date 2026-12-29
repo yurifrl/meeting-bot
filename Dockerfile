@@ -18,6 +18,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends chromium ca-cer
 COPY --from=tools /usr/local/bin/bun /usr/local/bin/agent-browser /usr/local/bin/
 COPY *.js schema.sql package.json ./
 COPY meet ./meet
+COPY desktop/speech.js ./desktop/
 COPY web ./web
 COPY extension ./extension
 RUN bun extension/build.js /tmp/folio-extension && cd /tmp/folio-extension && python -m zipfile -c /app/web/folio-extension.zip manifest.json worker.js content.js pair.js

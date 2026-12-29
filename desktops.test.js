@@ -75,6 +75,39 @@ function setup(request = async () => ({ display: "ready" })) {
     creates: () => creates,
   };
 }
+test("desktop pods inherit speech affinity only when configured", async () => {
+  const prior = process.env.FOLIO_DESKTOP_AFFINITY;
+  const affinity = {
+    nodeAffinity: {
+      requiredDuringSchedulingIgnoredDuringExecution: {
+        nodeSelectorTerms: [
+          {
+            matchExpressions: [
+              {
+                key: "kubernetes.io/hostname",
+                operator: "NotIn",
+                values: ["slow-node"],
+              },
+            ],
+          },
+        ],
+      },
+    },
+  };
+  try {
+    const { pool, pods } = setup();
+    delete process.env.FOLIO_DESKTOP_AFFINITY;
+    await pool.start(id, false);
+    expect(pods.get("folio-" + id).spec).not.toHaveProperty("affinity");
+    process.env.FOLIO_DESKTOP_AFFINITY = JSON.stringify(affinity);
+    const other = crypto.randomUUID();
+    await pool.start(other, true);
+    expect(pods.get("folio-" + other).spec.affinity).toEqual(affinity);
+  } finally {
+    if (prior === undefined) delete process.env.FOLIO_DESKTOP_AFFINITY;
+    else process.env.FOLIO_DESKTOP_AFFINITY = prior;
+  }
+});
 test("one isolated pod per meeting and access only when ready", async () => {
   const { pool, pods, creates } = setup();
   await Promise.all([pool.start(id, false), pool.start(id, false)]);

@@ -240,7 +240,10 @@ class Desktop:
             if cmd.verb not in ("wait", "move"):
                 self.actions += 1
                 self.history.append({"verb": cmd.verb, **cmd.args})
-            await asyncio.sleep(0.16)
+            # Launching the app picker and switching windows can take longer
+            # than typing, especially while encoding the shared display.
+            switching = cmd.verb == "press" and cmd.args["keys"] in (["cmd"], ["return"])
+            await asyncio.sleep(0.55 if switching else 0.16)
             await self.observe()
             return ExecResult(cmd, posted_t=posted, injected=True)
         except Blocked:
@@ -250,11 +253,15 @@ class Desktop:
 
 
 def capabilities():
-    names = [line[5:] for path in sorted(Path("/opt/folio/applications").glob("*.desktop"))
+    names = [f"{line[5:]} ({path.stem})"
+             for path in sorted(Path("/opt/folio/applications").glob("*.desktop"))
              for line in path.read_text().splitlines() if line.startswith("Name=")]
     return (
-        'Use the actual graphical desktop. Use press win, type the installed application '
-        'name, then press return to launch. Alt+Tab switches windows. Work in the current '
+        'Use the actual graphical desktop. The top strip shows open windows. '
+        'Select an existing window by clicking its title. If the Apps picker is already '
+        'visible, click the desired row or press escape to dismiss it. To launch an app, '
+        'press win, type only the display name without parentheses, then press return. '
+        'The names in parentheses identify the apps in window titles. Work in the current '
         'window when appropriate. Preserve existing content unless asked to replace it. '
         'Review confirmed commands and the current frame. Do not repeat completed input. '
         'For intentional repetitions in one field, use a single type command. '

@@ -14,6 +14,7 @@ import {
   status,
   connect,
   meetingTool,
+  meetingVoice,
   disconnect,
   access,
 } from "./runtime.js";
@@ -54,6 +55,13 @@ if (desktops) {
 }
 
 const json = Response.json;
+const uiPaths = new Set([
+  "/",
+  "/app.js",
+  "/voice.js",
+  "/microphone.js",
+  "/style.css",
+]);
 const error = (message, status = 400) => new Response(message, { status });
 const valid = (s, max = 500) =>
   typeof s === "string" && s.trim() && s.length <= max;
@@ -82,7 +90,8 @@ async function route(req, tailnet, server) {
   const onlyMeet = !desktops && (meetOnly || !!tailnet);
   if (
     onlyMeet &&
-    !["/", "/app.js", "/style.css", "/runtime", "/meetings"].includes(path) &&
+    !uiPaths.has(path) &&
+    !["/runtime", "/meetings"].includes(path) &&
     !/^\/[0-9a-f-]{36}(?:\/(?:retry|close|notes|canvas|audio))?$/.test(path)
   )
     return error("Not found", 404);
@@ -118,7 +127,7 @@ async function route(req, tailnet, server) {
       { headers },
     );
   }
-  if (["/", "/app.js", "/style.css"].includes(path))
+  if (uiPaths.has(path))
     return new Response(
       Bun.file("web" + (path === "/" ? "/index.html" : path)),
       {
@@ -237,6 +246,11 @@ async function route(req, tailnet, server) {
   }
   if (req.method !== "POST") return error("Method", 405);
   if (m.closed) return error("Session ended", 409);
+  if (op === "voice") {
+    if (!admin || !desktops || !m.code || path !== "/" + id + "/voice")
+      return error("Not found", 404);
+    return meetingVoice(id, req, session.valid);
+  }
   if (op === "audio") {
     try {
       return await fetch(
@@ -277,7 +291,8 @@ async function route(req, tailnet, server) {
           if (room && room.id !== id)
             return error("Folio is already connecting or in this Meet", 409);
           if (invite) {
-            const [invitation] = await db`select 1 from meet_invites where meeting=${id} limit 1`;
+            const [invitation] =
+              await db`select 1 from meet_invites where meeting=${id} limit 1`;
             m.invited = !!invitation;
           }
         }
