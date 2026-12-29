@@ -38,7 +38,10 @@ test("admin voice sends one direct request per recording without delaying anothe
     const res = await send();
     expect(res.status).toBe(202);
     expect(res.headers.get("cache-control")).toBe("no-store");
-    expect(await res.json()).toEqual({ text: "Open the folder." });
+    const { id, text } = await res.json();
+    expect(text).toBe("Open the folder.");
+    expect(id).toBeString();
+    expect(room.forward.mock.calls[i][3]).toBe(id);
     expect(room.freefall.transcribe.mock.calls[i]).toEqual([
       input,
       "admin_voice",

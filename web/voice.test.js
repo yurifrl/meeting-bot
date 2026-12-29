@@ -110,6 +110,26 @@ test("a recording stops at the limit and only explicit Send submits once", async
   expect(mic.label.textContent).toBe("Talk to Folio");
 });
 
+test("a no-action notice belongs only to the submitted recording", async () => {
+  const mic = setup();
+  mic.send.mockResolvedValueOnce({ id: "second", text: "Hello." });
+  await mic.button.onclick();
+  mic.push();
+  await mic.button.onclick();
+  mic.voice.show("meeting", "first");
+  expect(mic.status.textContent).toBe("Folio heard “Hello.”");
+  mic.voice.show("meeting", "second");
+  mic.voice.show("meeting", "second");
+  expect(mic.status.textContent).toBe(
+    "Folio heard “Hello.” · No action identified.",
+  );
+  await mic.button.onclick();
+  mic.push();
+  mic.voice.show("meeting", "second");
+  expect(mic.status.textContent).toBe("Recording…");
+  mic.cancel();
+});
+
 test("cancel before permission, hidden tab and meeting change never upload audio", async () => {
   const mic = setup();
   const permission = Promise.withResolvers();

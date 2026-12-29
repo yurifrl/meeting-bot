@@ -414,7 +414,7 @@ function renderMeetTools() {
     freefall?.state &&
     !["off", "unconfigured"].includes(freefall.state) &&
     !["off", "unconfigured"].includes(desktopSwitch);
-  voice.show(available ? m.id : null);
+  voice.show(available ? m.id : null, freefall?.ignoredVoice);
   if (meetTools.hidden) return;
   const share = $("#shareScreen");
   const stop = $("#stopSharing");

@@ -330,6 +330,26 @@ test("an ignored direct recording clears a previous success without a Meet notic
   expect(notify.mock.calls).toEqual([[notices.done]]);
 });
 
+test("an earlier task finishing does not acknowledge an ignored voice request", async () => {
+  const { bridge, ready } = setup();
+  const agent = ready();
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  agent.decide.mockResolvedValueOnce({ tool: "desktop_task", task: "Draw" });
+  agent.execute.mockImplementationOnce(() => {
+    started.resolve();
+    return finish.promise;
+  });
+  const prior = bridge.forward("chat", "Draw");
+  await started.promise;
+  await bridge.forward("admin_voice", "Hello", Date.now(), "second");
+  expect(bridge.status.state).toBe("working");
+  expect(bridge.status.ignoredVoice).toBe("second");
+  finish.resolve({ status: "done", actions: 1 });
+  await prior;
+  expect(bridge.status.ignoredVoice).toBe("second");
+});
+
 test("the meeting classifier cannot act across an admin off/on switch", async () => {
   const { bridge, meeting, revoke, session } = setup();
   const held = Promise.withResolvers();

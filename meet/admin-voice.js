@@ -42,9 +42,10 @@ export async function adminVoice(session, req, valid) {
     if (!available()) return fail("Meeting or desktop changed", 409);
     // The bridge owns action progress and errors. Do not hold this HTTP
     // request open while the desktop starts or a queued task runs.
-    void session.forward("admin_voice", text, issued);
+    const id = crypto.randomUUID();
+    void session.forward("admin_voice", text, issued, id);
     return Response.json(
-      { text },
+      { id, text },
       { status: 202, headers: { "Cache-Control": "no-store" } },
     );
   } catch {

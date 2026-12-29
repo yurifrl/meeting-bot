@@ -51,7 +51,7 @@ export function desktopBridge({
   const seen = new Set();
   const shares = new Map();
   const waiting = new Set();
-  let owner, startup;
+  let owner, startup, ignoredVoice;
   let batches = 0;
   let audioSource = "listener";
   let version = 0;
@@ -296,6 +296,7 @@ export function desktopBridge({
       adopt();
       return {
         ...status,
+        ...(ignoredVoice && { ignoredVoice }),
         owner: owner ? "desktop" : "meeting",
         audio: {
           source: owner ? audioSource : "listener",
@@ -348,7 +349,11 @@ export function desktopBridge({
         if (!live() || cancel.aborted || before !== version) return;
         const size = Object.keys(reply).length;
         if (!size) {
-          if (source === "admin_voice" && !queued && !startup)
+          // The recorder can match this acknowledgement even while an
+          // earlier task continues to update the shared desktop status.
+          if (source !== "admin_voice") return;
+          ignoredVoice = id;
+          if (!queued && !startup)
             report("ready", "I couldn't identify an action in the recording.");
           return;
         }

@@ -306,7 +306,16 @@ export function desktopPool(
       expire(entry);
       desired.delete(id);
     }
-    const list = await pods.list();
+    // A single slow API read should not tear down an active presentation.
+    // Retry only this read, once. Revocation still applies on a second
+    // failure, a rejected request or any change to the observed pod.
+    let list;
+    try {
+      list = await pods.list();
+    } catch (error) {
+      if (error.name !== "TimeoutError") throw error;
+      list = await pods.list();
+    }
     const existing = new Set();
     const checks = [];
     for (const pod of list) {

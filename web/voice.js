@@ -54,7 +54,7 @@ export function voiceRecorder(panel, send) {
   const cancel = panel.querySelector("#voiceCancel");
   const clock = panel.querySelector("#voiceTime");
   const status = panel.querySelector("#voiceStatus");
-  let meeting, clip;
+  let meeting, clip, lastSent;
 
   function stop() {
     if (clip.stopped) return;
@@ -89,6 +89,7 @@ export function voiceRecorder(panel, send) {
       return;
     }
     const current = { meeting, length: 0 };
+    lastSent = undefined;
     clip = current;
     button.disabled = true;
     cancel.hidden = false;
@@ -169,7 +170,8 @@ export function voiceRecorder(panel, send) {
       );
       if (clip !== current) return;
       current.sent = true;
-      const { text } = await send(current.meeting, wav);
+      const { id, text } = await send(current.meeting, wav);
+      if (current.meeting === meeting) lastSent = id;
       reset(current.meeting === meeting ? "Folio heard “" + text + "”" : "");
     } catch (error) {
       if (clip === current)
@@ -192,8 +194,13 @@ export function voiceRecorder(panel, send) {
   window.addEventListener("hashchange", discard);
   return {
     discard,
-    show(id) {
+    show(id, ignoredVoice) {
+      if (lastSent && lastSent === ignoredVoice) {
+        status.textContent += " · No action identified.";
+        lastSent = undefined;
+      }
       if (meeting === id) return;
+      lastSent = undefined;
       discard();
       meeting = id;
       panel.hidden = !id;

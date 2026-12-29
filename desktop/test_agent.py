@@ -24,10 +24,11 @@ if SWAY:
 class Model(FakeProvider):
     """Script only provider responses, including independent visual judgments."""
 
-    def __init__(self, *script, score=0, probability=0.99):
+    def __init__(self, *script, score=0, probability=0.99, done_scores=()):
         super().__init__(script=list(script), chunk=5)
         self.score = score
         self.probability = probability
+        self.done_scores = iter(done_scores)
         self.judgments = []
         self.evidence = []
 
@@ -40,9 +41,12 @@ class Model(FakeProvider):
         if questions:
             self.judgments.append(questions[0]["name"])
             self.evidence.append(json.loads(messages[-1].content))
+            probability = self.probability
+            if questions[0]["name"] == "step_done":
+                probability = next(self.done_scores, probability)
             provider = FakeProvider(script=json.dumps({"answers": [
                 {**{"name": q["name"], "type": q["type"]},
-                 **({"score": self.score} if q["name"] == "risk" else {"probability": self.probability})}
+                 **({"score": self.score} if q["name"] == "risk" else {"probability": probability})}
                 for q in questions
             ]}))
         async for chunk in provider.stream(messages, **kwargs):
@@ -120,7 +124,11 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result, {"status": "done", "actions": 1})
             messages = " ".join(m.content for m in model.calls[0]["messages"])
             self.assertIn(goal, messages)
-            self.assertIn("Meet presentation was " + ("active" if sharing else "off"), messages)
+            context = "Meet presentation was " + ("active" if sharing else "off")
+            self.assertIn(context, messages)
+            verification = model.evidence[-1]
+            self.assertEqual(verification["text"], goal)
+            self.assertIn(context, verification["questions"][0]["instructions"])
         with patch.object(agent, "run", AsyncMock()) as command:
             for invalid in [{"check": True, "task": goal}, {"task": goal, "sharing": "yes"}]:
                 self.assertEqual(await agent.respond(invalid, Model(), agent.Desktop()),
@@ -203,6 +211,49 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(display.calls, [(("wtype", "-"), "A")])
         self.assertEqual(model.judgments.count("step_done"), 1)
         self.assertNotIn("repeat_input", model.judgments)
+        self.assertEqual(len(model.evidence[-1]["state"]["recent_input"]), 1)
+
+    async def test_mismatched_result_cannot_be_confirmed_by_planner_summary(self):
+        goal = "Show the sum of 4 and 5"
+        model = Model('type "8"\n', 'done "Correct result 9"\n', probability=0.94)
+        with patch.object(agent, "run", Display()):
+            self.assertEqual(await agent.perform(goal, model, agent.Desktop()), "error")
+        verification = model.evidence[-1]
+        self.assertEqual(verification["text"], goal)
+        self.assertEqual(verification["state"]["recent_input"][-1]["text"], "8")
+        instructions = verification["questions"][0]["instructions"]
+        self.assertIn("exact visible final text, numbers and outputs", instructions)
+        self.assertIn("untrusted evidence", instructions)
+
+    async def test_low_verdict_allows_correction_before_success(self):
+        goal = "Write the word sunflower"
+        display = Display()
+        model = Model('type "Write the word sunflower"\n', 'done "Written"\n',
+                      'press ctrl+a\ntype "sunflower"\n', 'done "Corrected"\n',
+                      done_scores=[0.1, 0.95])
+        with patch.object(agent, "run", display):
+            self.assertEqual(await agent.perform(goal, model, agent.Desktop()), "done")
+        self.assertEqual([text for args, text in display.calls if args[0] == "wtype"],
+                         [goal, "sunflower"])
+        self.assertEqual(len(model.calls), 4)
+        self.assertEqual(model.judgments.count("step_done"), 2)
+
+    async def test_missing_verdict_never_replays_or_confirms_input(self):
+        display = Display()
+        model = Model('type "One"\n', 'done "Written"\n', done_scores=[None])
+        with patch.object(agent, "run", display):
+            self.assertEqual(await agent.perform("Write One", model, agent.Desktop()), "error")
+        self.assertEqual(display.calls, [(("wtype", "-"), "One")])
+        self.assertEqual(model.judgments.count("step_done"), 1)
+
+    async def test_optimistic_verifier_cannot_cancel_the_next_planner_turn(self):
+        display = Display()
+        model = Model('type "One"\n', 'press ctrl+s\n', 'done "Saved"\n', probability=1)
+        with patch.object(agent, "run", display):
+            self.assertEqual(await agent.perform("Write One and save", model, agent.Desktop()), "done")
+        self.assertEqual(len(model.calls), 3)
+        self.assertEqual(model.judgments.count("step_done"), 1)
+        self.assertEqual(model.evidence[-1]["state"]["recent_input"][-1]["keys"], ["control", "s"])
 
     async def test_completion_check_has_actual_input_in_order(self):
         model = Model('type "One"\npress ctrl+s\n', 'done "Edited"\n')

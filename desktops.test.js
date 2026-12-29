@@ -512,6 +512,42 @@ const configured = {
   display: "ready",
   revision: 3,
 };
+test("one slow pod list preserves the current handoff but a second timeout revokes it", async () => {
+  let pod;
+  let timeouts = 0;
+  const pool = desktopPool(
+    {
+      async list() {
+        if (timeouts > 0) {
+          timeouts--;
+          throw new DOMException("slow read", "TimeoutError");
+        }
+        return pod ? [pod] : [];
+      },
+      async create(value) {
+        pod = value;
+      },
+    },
+    "desktop-image",
+    () => ({ active: true, otherParticipants: true }),
+    Date.now,
+    async (_, path) => path === "handoff" ? { ready: true } : configured,
+  );
+  await pool.start(id, true);
+  pod.status = readyPod;
+  await pool.reconcile();
+  const lease = pool.agent(id);
+  timeouts = 1;
+  await pool.reconcile();
+  expect(pool.agent(id)).toBe(lease);
+  expect(lease.signal.aborted).toBe(false);
+  timeouts = 2;
+  await pool.reconcile();
+  expect(lease.signal.aborted).toBe(true);
+  expect(pool.state(id)).toBe("checking");
+  expect(pool.upgrade(id, {}, {}, () => true).status).toBe(403);
+});
+
 async function provisioned(request) {
   const env = setup(request);
   await env.pool.start(id, true);
