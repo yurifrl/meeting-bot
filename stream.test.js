@@ -158,7 +158,7 @@ test("a speech outage marks gaps, suppresses incomplete speech and resumes after
         language: "en",
         segments:
           batch === 1
-            ? [{ text: "Folio, leave", start: 4, end: 5 }]
+            ? [{ text: "Folio, leave", start: 11, end: 12 }]
             : [
                 { text: "open", start: 0, end: 0.5 },
                 { text: "Folio, take notes", start: 2, end: 3 },
@@ -174,28 +174,28 @@ test("a speech outage marks gaps, suppresses incomplete speech and resumes after
     for (const batch of [1, 2, 3, 4])
       speech.push({
         who: "A",
-        at: (batch - 1) * 5000,
-        pcm: Buffer.alloc(160000, batch),
+        at: (batch - 1) * 12000,
+        pcm: Buffer.alloc(384000, batch),
       });
     await speech.end();
     expect(requests).toEqual([1, 2, 2, 2, 3, 4]);
     expect(query).toHaveBeenCalledTimes(3);
     expect(error).toHaveBeenCalledTimes(2);
-    expect(send.mock.calls).toEqual([["Folio, take notes", 12000]]);
+    expect(send.mock.calls).toEqual([["Folio, take notes", 26000]]);
   } finally {
     decode.mockRestore();
     sleep.mockRestore();
   }
 });
 
-test("speech split across Whisper segments and five-second windows arrives once at silence", async () => {
+test("speech split across Whisper segments and full windows arrives once at silence", async () => {
   const decode = spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(
       Response.json({
         language: "en",
         segments: [
-          { text: "Folio,", start: 4.1, end: 4.5 },
-          { text: "leave", start: 4.6, end: 5 },
+          { text: "Folio,", start: 11.1, end: 11.5 },
+          { text: "leave", start: 11.6, end: 12 },
         ],
       }),
     )
@@ -214,16 +214,45 @@ test("speech split across Whisper segments and five-second windows arrives once 
   const speech = transcription("meeting", mock(), send, query);
   try {
     const who = "Google Meet";
-    speech.push({ who, at: 0, pcm: Buffer.alloc(160000) });
+    speech.push({ who, at: 0, pcm: Buffer.alloc(384000) });
     await saved.promise;
     await Bun.sleep(0);
     expect(send).not.toHaveBeenCalled();
-    speech.push({ who, at: 5000, pcm: Buffer.alloc(32000) });
+    speech.push({ who, at: 12000, pcm: Buffer.alloc(32000) });
     await speech.flush(who);
     speech.flush(who);
     await speech.end();
-    expect(query.mock.calls.map((call) => call[5])).toEqual([4100, 4600, 5000]);
-    expect(send.mock.calls).toEqual([["Folio, leave the browser open", 4100]]);
+    expect(query.mock.calls.map((call) => call[5])).toEqual([
+      11100, 11600, 12000,
+    ]);
+    expect(send.mock.calls).toEqual([["Folio, leave the browser open", 11100]]);
+  } finally {
+    decode.mockRestore();
+  }
+});
+
+test("Meet sends a spoken request past five seconds to Whisper intact at the first pause", async () => {
+  const text = "Hey Folio, add a line to the document and save it.";
+  const decode = spyOn(globalThis, "fetch").mockResolvedValue(
+    Response.json({
+      language: "en",
+      segments: [{ text, start: 0, end: 5.27 }],
+    }),
+  );
+  const send = mock();
+  const speech = transcription("meeting", mock(), send, async () => ({
+    count: 1,
+  }));
+  try {
+    const who = "Google Meet";
+    speech.push({ who, at: 0, pcm: Buffer.alloc(160000) });
+    speech.push({ who, at: 5000, pcm: Buffer.alloc(8640) });
+    await speech.flush(who);
+    expect(decode).toHaveBeenCalledTimes(1);
+    expect(decode.mock.calls[0][1].body.readUInt32LE(40)).toBe(168640);
+    expect(send.mock.calls).toEqual([[text, 0]]);
+    await speech.end();
+    expect(send).toHaveBeenCalledTimes(1);
   } finally {
     decode.mockRestore();
   }
@@ -235,7 +264,7 @@ test("a gap inside one window and silence at its exact end separate utterances",
       language: "en",
       segments: [
         { text: "Hello", start: 0, end: 2 },
-        { text: "Folio, take notes", start: 3.5, end: 5 },
+        { text: "Folio, take notes", start: 10.5, end: 12 },
       ],
     }),
   );
@@ -244,11 +273,11 @@ test("a gap inside one window and silence at its exact end separate utterances",
     count: 1,
   }));
   try {
-    speech.push({ who: "A", at: 0, pcm: Buffer.alloc(160000) });
+    speech.push({ who: "A", at: 0, pcm: Buffer.alloc(384000) });
     await speech.flush("A");
     expect(send.mock.calls).toEqual([
       ["Hello", 0],
-      ["Folio, take notes", 3500],
+      ["Folio, take notes", 10500],
     ]);
   } finally {
     decode.mockRestore();

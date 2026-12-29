@@ -4,8 +4,8 @@ import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from faster_whisper import WhisperModel
 
-model = WhisperModel(os.getenv("MODEL", "tiny"), device="cpu",
-                     compute_type="int8", local_files_only=True)
+model = WhisperModel(os.getenv("MODEL", "base"), device="cpu",
+                     compute_type="int8", cpu_threads=2, local_files_only=True)
 
 
 class Speech(BaseHTTPRequestHandler):

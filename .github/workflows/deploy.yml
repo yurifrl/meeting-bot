@@ -47,7 +47,7 @@ jobs:
         run: |
           if [[ "${{ matrix.image }}" == meeting-bot ]]; then
             docker run --rm --network none "$TAG" bun test
-            docker run --rm --network none "$TAG" python -c 'from faster_whisper import WhisperModel; WhisperModel("tiny", device="cpu", compute_type="int8", local_files_only=True)'
+            docker run --rm --network none "$TAG" python -c 'import os; from faster_whisper import WhisperModel; WhisperModel(os.environ["MODEL"], device="cpu", compute_type="int8", local_files_only=True)'
           else
             docker run --rm --network none "$TAG" /usr/local/lib/freefall/python/bin/python3 -B /opt/folio/test_agent.py
             docker run --rm --network none "$TAG" /usr/local/lib/freefall/python/bin/python3 -B /opt/folio/test_intake.py

@@ -216,7 +216,7 @@ export async function monitor(
         at: Math.max(0, Math.round(elapsed - pcm.length / 32)),
       });
     } else {
-      // A muted track may stop producing samples before the five-second batch
+      // A muted track may stop producing samples before the current batch
       // fills. Send the partial utterance once and skip silence-only windows.
       speech.flush?.("Google Meet");
       if (state === "Transcribing") s.state = "Joined · waiting for audio";

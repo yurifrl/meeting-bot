@@ -50,7 +50,7 @@ export function transcription(
     turn.until = null;
     turn.failed = false;
   }
-  const buffer = bufferSpeech((who, at, bytes) => {
+  function decodeBatch(who, at, bytes) {
     if (onSpeech && !utterances.has(who)) utterances.set(who, { text: "" });
     const turn = utterances.get(who);
     const end = at + (bytes.length - 44) / 32;
@@ -93,13 +93,16 @@ export function transcription(
     // Backpressure is detected before earlier batches finish. Keep this
     // source muted for dispatch until capture explicitly flushes the gap.
     if (turn && !queued) turn.dropped = true;
-  });
+  }
+  // Meet flushes on silence. Give a spoken request room to finish before
+  // forcing a decode. Continuous lab streams rely on shorter timed batches.
+  const buffer = bufferSpeech(decodeBatch, onSpeech ? 12 : 5);
   function flush(who) {
     buffer.flush(who);
     const turn = utterances.get(who);
     if (!turn) return;
     utterances.delete(who);
-    // Even an exact five-second window can be followed by a quiet poll.
+    // Even an exact full window can be followed by a quiet poll.
     chain = chain.then(() => emit(turn)).catch(onError);
     return chain;
   }

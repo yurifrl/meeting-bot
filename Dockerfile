@@ -1,7 +1,7 @@
 FROM python:3.12-slim AS speech
 WORKDIR /app
 COPY requirements.txt .
-ARG MODEL=tiny
+ARG MODEL=base
 ENV MODEL=$MODEL BIND=0.0.0.0 HF_HOME=/opt/models HF_HUB_DISABLE_TELEMETRY=1 HF_HUB_DISABLE_XET=1
 RUN pip install --no-cache-dir -r requirements.txt && python -c 'from faster_whisper import WhisperModel; import os; WhisperModel(os.environ["MODEL"],device="cpu",compute_type="int8")'
 COPY speech.py .

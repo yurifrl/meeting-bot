@@ -87,7 +87,7 @@ bash lab/build-relay.sh
 container build --target lab -t folio-desktop:lab -f desktop/Dockerfile desktop
 uv venv .local/venv --python 3.12
 uv pip install --python .local/venv/bin/python -r requirements.txt
-HF_HOME="$PWD/.local/hf" .local/venv/bin/python -c 'from faster_whisper import WhisperModel; WhisperModel("tiny",device="cpu",compute_type="int8")'
+HF_HOME="$PWD/.local/hf" .local/venv/bin/python -c 'from faster_whisper import WhisperModel; WhisperModel("base",device="cpu",compute_type="int8")'
 bun start
 ```
 
@@ -101,6 +101,6 @@ The Kubernetes deployment and Mac launcher read an optional ignored `.local/tail
 
 Check `tailscale serve status` for existing routes before enabling `tailscale serve --bg --https=443 http://127.0.0.1:4786`. Open `https://machine.example.ts.net/?new=meet` on a device signed in with the configured identity. Keep the Mac awake and Folio running. To disable this route, run `tailscale serve --https=443 off`.
 
-The local WebRTC room has one operator and two browser bots. Zoom, Slack, email invitations and autonomous voice reasoning are not integrated. The speech service runs multilingual Whisper tiny. It uses fixed-length windows and caller labels. It does not identify individual people sharing a microphone.
+The local WebRTC room has one operator and two browser bots. Zoom, Slack, email invitations and autonomous voice reasoning are not integrated. The speech service runs multilingual Whisper Base. It uses caller labels and decodes Meet speech at pauses or after roughly twelve seconds of continuous speech. It does not identify individual people sharing a microphone.
 
 The full DeskDive desktop driver runs in the Mac-managed lab. See [runtime and tests](lab/README.md).

@@ -43,7 +43,7 @@ export function wav(pcm) {
   head.writeUInt32LE(pcm.length, 40);
   return Buffer.concat([head, pcm]);
 }
-export function bufferSpeech(emit) {
+export function bufferSpeech(emit, seconds = 5) {
   const buffers = new Map();
   function flush(who) {
     const b = buffers.get(who);
@@ -58,7 +58,7 @@ export function bufferSpeech(emit) {
       const b = buffers.get(who);
       b.chunks.push(pcm);
       b.size += pcm.length;
-      if (b.size >= 160000) flush(who);
+      if (b.size >= seconds * 32000) flush(who);
     },
     end() {
       for (const who of buffers.keys()) flush(who);
