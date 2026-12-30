@@ -196,6 +196,56 @@ test("an actual prejoin denial still ends capture without clicking Leave", () =>
   expect(leave.clicks).toBe(0);
 });
 
+test("a delayed poll keeps the latest audio in order and signals one gap", () => {
+  const { track, samples, poll } = room();
+  track.muted = false;
+  poll();
+  for (let i = 1; i <= 82; i++) samples(i / 128);
+  const delayed = poll();
+  expect(delayed.state).toBe("Transcribing");
+  expect(delayed.audioGap).toBe(true);
+  expect(delayed.chunks).toHaveLength(80);
+  for (const [i, chunk] of delayed.chunks.entries())
+    expect(Buffer.from(chunk, "base64").readInt16LE()).toBe((i + 3) * 256);
+  samples(0);
+  const quiet = poll();
+  expect(quiet.audioGap).toBeUndefined();
+  expect(quiet.chunks).toHaveLength(1);
+  expect(quiet.state).toBe("Joined · waiting for audio");
+  samples(0.25);
+  expect(poll().state).toBe("Transcribing");
+});
+
+for (const stop of [false, true])
+  test(`a gap drains once when ${stop ? "leaving" : "controls disappear"}`, () => {
+    const { leave, track, samples, poll } = room();
+    track.muted = false;
+    poll();
+    for (let i = 0; i < 81; i++) samples(0.25);
+    leave.disabled = !stop;
+    const last = poll(stop);
+    expect(last.state).toBe(stop ? "Disconnected" : "Checking Meet connection");
+    expect(last.audioGap).toBe(true);
+    expect(last.chunks).toHaveLength(80);
+    leave.disabled = false;
+    const next = poll();
+    expect(next.audioGap).toBeUndefined();
+    expect(next.chunks).toHaveLength(0);
+  });
+
+test("prejoin audio can neither spill into the call nor report a gap", () => {
+  const { chat, track, samples, poll } = room();
+  chat.disabled = true;
+  expect(poll().state).toBe("Checking Meet connection");
+  for (let i = 0; i < 81; i++) samples(0.25);
+  chat.disabled = false;
+  track.muted = false;
+  const joined = poll();
+  expect(joined.state).toBe("Joined · waiting for audio");
+  expect(joined.audioGap).toBeUndefined();
+  expect(joined.chunks).toHaveLength(0);
+});
+
 test("stop leaves just this participant once and drains silent and audible PCM", () => {
   const { buttons, leave, track, samples, poll } = room();
   const end = button("Sair da chamada e encerrar para todos");

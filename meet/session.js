@@ -61,13 +61,28 @@ export async function monitor(
   let captionsResumeAt = -Infinity;
   let lastCaptionAt = -1;
   let failure = "Google sign-in could not complete.";
-  let navigationFailures = 0;
+  let sequence = 0;
+  let heartbeat, checkingShare;
+  // The video source has its own CDP connection and a ten-second watchdog.
+  // A slow audio/chat read must not starve an otherwise healthy presentation.
+  function refreshShare() {
+    if (
+      !s.admitted ||
+      s.stopped ||
+      checkingShare ||
+      s.presentation.status.state !== "sharing"
+    )
+      return;
+    checkingShare = s.presentation.refresh().finally(() => {
+      checkingShare = null;
+    });
+  }
   const outbox = [];
   let welcomeDue;
   const unconfirmed =
     "Meet did not confirm Folio’s arrival message. Chat requests are paused until it appears.";
-  // Only fixed product copy can enter the page. The regular poll owns all
-  // browser I/O, so a notification cannot race login, capture or shutdown.
+  // Only fixed product copy can enter the page. The regular poll owns chat
+  // I/O, so a notification cannot race login, capture or shutdown.
   s.notify = (text) => {
     if (
       !s.admitted ||
@@ -118,6 +133,7 @@ export async function monitor(
     });
   }
   const poll = async (stop) => {
+    const number = ++sequence;
     const chat =
       !stop && s.admitted && s.saveChat
         ? `if (!result.done) { try { result.chat = (${readChat})(${readChatRow}, ${JSON.stringify(s.invited ? notices.joined : null)}); result.awaitingWelcome = !!window.folioChat.welcome; } catch {} }`
@@ -140,27 +156,40 @@ export async function monitor(
       // A new document must never click Join again on behalf of a departed bot.
       if (${!!s.admitted} && !window.folioPoll.active)
         return {state:'Disconnected',done:true};
+      // A reply may be lost after the page drained audio or clicked Send.
+      // Return that result once more without repeating either side effect.
+      const last = window.folioPoll.last;
+      if (last?.number === ${number}) return last.result;
+      if (last && last.number > ${number}) return {done:true};
       const result = window.folioPoll(${stop});
       result.capturedAt = Date.now();
       window.folioPoll.active = true;
       ${chat}
       ${readSpeech}
       ${notify}
+      window.folioPoll.last = {number:${number},result};
       return result;
     })()`;
     failure = s.admitted
       ? "Meet browser stopped responding during capture."
       : "Meet browser could not read the admission screen.";
     let sample;
-    try {
-      sample = await evaluate(expression);
-      if (!sample || typeof sample !== "object") throw Error("Invalid poll");
-      navigationFailures = 0;
-    } catch (error) {
-      // Navigation may destroy the pre-join execution context. After
-      // admission a poll may have sent a message, so never replay it.
-      if (!s.admitted && !stop && ++navigationFailures < 3) return false;
-      throw error;
+    for (let attempt = 1; ; attempt++) {
+      if (s.stopped && !stop) return false;
+      try {
+        sample = await evaluate(expression);
+        if (!sample || typeof sample !== "object") throw Error("Invalid poll");
+        break;
+      } catch (error) {
+        if (s.stopped && !stop) return false;
+        if (stop || attempt >= 3) throw error;
+        if (s.admitted) {
+          s.state = "Checking Meet connection";
+          s.otherParticipants = undefined;
+          alone(undefined);
+        }
+        await Bun.sleep(350 * attempt);
+      }
     }
     const {
       state,
@@ -206,6 +235,11 @@ export async function monitor(
     failure = "Meet speaker capture could not read audio.";
     const monitor = await readMonitor?.(stop || !!done);
     failure = "Meet speech processing failed.";
+    if (sample.audioGap) {
+      speech.gap?.("Google Meet");
+      s.errors.speech ??=
+        "Some Meet audio was lost. The transcript may have gaps.";
+    }
     const direct = frames.some(audible);
     if (direct || (monitor?.length && audible(monitor))) {
       const pcm = direct ? Buffer.concat(frames) : monitor;
@@ -248,11 +282,6 @@ export async function monitor(
       if (alone(otherParticipants))
         leaveMeeting(s, "Left Meet after being alone");
       for (const row of messages) recordChat(row, capturedAt);
-      if (s.presentation?.status.state === "sharing" && !s.checkingShare) {
-        s.checkingShare = s.presentation.refresh().finally(() => {
-          s.checkingShare = null;
-        });
-      }
     }
     return done;
   };
@@ -275,6 +304,7 @@ export async function monitor(
       if (await poll(false)) break;
       if (!s.admitted && !s.stopped && admittedStates.includes(s.state)) {
         s.admitted = true;
+        if (s.presentation) heartbeat = setInterval(refreshShare, 2000);
         if (s.invited) {
           s.notify(notices.joined);
           welcomeDue = Date.now() + 10000;
@@ -295,6 +325,7 @@ export async function monitor(
   } catch {
     if (!s.stopped) s.errors.meet ??= failure;
   } finally {
+    clearInterval(heartbeat);
     s.state = "Finishing transcript";
     s.stopped = true;
     outbox.length = 0;

@@ -44,6 +44,7 @@ export function transcription(
   // Keep transcript rows at Whisper's timestamps. Its decoding windows and
   // segment boundaries can land in the middle of a single spoken request.
   const utterances = new Map();
+  const interrupted = new Set();
   const pauseMs = 850;
   function emit(turn) {
     if (turn.text && !turn.failed && !turn.dropped && !turn.signal?.aborted)
@@ -104,6 +105,7 @@ export function transcription(
   // forcing a decode. Continuous lab streams rely on shorter timed batches.
   const buffer = bufferSpeech(decodeBatch, onSpeech ? 12 : 5);
   function flush(who) {
+    interrupted.delete(who);
     buffer.flush(who);
     const turn = utterances.get(who);
     if (!turn) return;
@@ -113,11 +115,26 @@ export function transcription(
     return chain;
   }
   return {
+    gap(who) {
+      // Keep both sides for the transcript, but neither half of a clipped
+      // request can run. Invalidate queued decodes before flushing the tail.
+      const turn = utterances.get(who);
+      if (turn) turn.dropped = true;
+      flush(who);
+      if (onSpeech) interrupted.add(who);
+    },
     push(frame) {
       // Retain permission from the first sample, even when a desktop is
       // replaced between capture, decoding, persistence and dispatch.
-      if (onSpeech && !utterances.has(frame.who))
-        utterances.set(frame.who, { text: "", signal: authority?.() });
+      if (onSpeech && !utterances.has(frame.who)) {
+        const turn = { text: "", signal: authority?.() };
+        // Whisper may find the first real pause inside the recovered audio.
+        if (interrupted.delete(frame.who)) {
+          turn.failed = true;
+          turn.until = frame.at;
+        }
+        utterances.set(frame.who, turn);
+      }
       buffer.push(frame);
     },
     flush,

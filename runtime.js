@@ -58,6 +58,8 @@ function runBrowser(s, role, args, input) {
   return run(["agent-browser", "--session", name, ...args], {
     env: s.speaker?.env ?? browserEnv,
     input,
+    // Bound a stalled capture read without shortening sign-in or navigation.
+    timeout: s.admitted && input !== undefined ? 7000 : undefined,
   });
 }
 function browser(s, role, ...args) {

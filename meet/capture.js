@@ -8,8 +8,14 @@
     joined = false,
     done = false,
     lost = false;
-  const chunks = [];
-  let audible = false;
+  const frames = [];
+  function drain() {
+    const audio = { chunks: frames.map((frame) => frame.data) };
+    if (lost) audio.audioGap = true;
+    frames.length = 0;
+    lost = false;
+    return audio;
+  }
   let missingSince;
   // Meet includes our own presentation in its People count.
   window.folioPresenting = (find) =>
@@ -56,16 +62,19 @@
     context = new AudioContext({ sampleRate: 16000 });
     processor = context.createScriptProcessor(4096, 1, 1);
     processor.onaudioprocess = ({ inputBuffer }) => {
-      if (!tracks.size) return;
-      if (chunks.length >= 80) {
+      if (!joined || !tracks.size) return;
+      // Keep the newest 20.48 seconds if the Listener misses a poll.
+      if (frames.length >= 80) {
+        frames.shift();
         lost = true;
-        return;
       }
       const pcm = Int16Array.from(inputBuffer.getChannelData(0), (x) =>
         Math.max(-32768, Math.min(32767, Math.round(x * 32768))),
       );
-      if (pcm.some((x) => Math.abs(x) > 32)) audible = true;
-      chunks.push(btoa(String.fromCharCode(...new Uint8Array(pcm.buffer))));
+      frames.push({
+        audible: pcm.some((x) => Math.abs(x) > 32),
+        data: btoa(String.fromCharCode(...new Uint8Array(pcm.buffer))),
+      });
     };
     processor.connect(context.destination);
     tracks.forEach((_, track) => attach(track));
@@ -101,15 +110,14 @@
     if (joined && !leave && !stop) {
       missingSince ??= Date.now();
       if (Date.now() - missingSince < 5000)
-        return { state: "Checking Meet connection", chunks: chunks.splice(0) };
+        return { state: "Checking Meet connection", ...drain() };
     } else missingSince = undefined;
     if (stop || ended || (joined && !leave)) {
       done = true;
       context?.close();
       if (stop && joined) leave?.click();
-      return { state: "Disconnected", done: true, chunks: chunks.splice(0) };
+      return { state: "Disconnected", done: true, ...drain() };
     }
-    if (lost) throw Error("Capture overflow");
     // Meet can show the hang-up button while this prompt still blocks entry.
     const deny = find(
       /^(negar (?:o )?acesso ao microfone e à câmera|deny (?:access to )?(?:your )?(?:microphone|mic) and camera(?: access)?)$/i,
@@ -129,7 +137,6 @@
         prejoin,
       )
     ) {
-      chunks.length = 0;
       return { state: "Waiting for admission" };
     }
     if (leave) {
@@ -157,22 +164,19 @@
       );
       if (!context) start();
       if (context.state !== "running") context.resume();
-      if (!liveAudio) audible = false;
       if (!liveAudio && !inCall) {
-        if (!joined) chunks.length = 0;
         return {
           state: joined
             ? "Waiting for incoming audio"
             : "Checking Meet connection",
           otherParticipants: joined ? otherParticipants : undefined,
-          chunks: chunks.splice(0),
+          ...drain(),
         };
       }
       joined = true;
       // Keep the level local to this batch. A single tone can otherwise
       // make a silent WebRTC track report speech for the rest of the call.
-      const hasAudio = tracks.size && audible;
-      audible = false;
+      const hasAudio = liveAudio && frames.some((frame) => frame.audible);
       return {
         otherParticipants,
         state:
@@ -181,7 +185,7 @@
             : hasAudio
               ? "Transcribing"
               : "Joined · waiting for audio",
-        chunks: chunks.splice(0),
+        ...drain(),
       };
     }
     if (!requested) {

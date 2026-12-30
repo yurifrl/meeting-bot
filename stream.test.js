@@ -145,6 +145,58 @@ test("retries in order without repeating writes or waiting for desktop work", as
   }
 });
 
+test("a capture gap preserves both fragments and resumes commands at a pause within recovered audio", async () => {
+  const desktopSpeech = mock(async (wav) => ({
+    language: "en",
+    segments: {
+      1: [{ text: "Folio, leave", start: 11, end: 12 }],
+      2: [{ text: "the browser", start: 0, end: 1 }],
+      3: [
+        { text: "open", start: 0, end: 0.5 },
+        { text: "Folio, take notes", start: 2, end: 3 },
+      ],
+    }[wav[44]],
+  }));
+  const who = "Google Meet";
+  const query = mock(async () => ({ count: 1 }));
+  const send = mock();
+  const error = mock();
+  const speech = transcription("meeting", error, send, query, { desktopSpeech });
+  // A full window is already queued and a partial window still buffered.
+  speech.push({ who, at: 0, pcm: Buffer.alloc(384000, 1) });
+  speech.push({ who, at: 12000, pcm: Buffer.alloc(32000, 2) });
+  speech.gap(who);
+  speech.push({ who, at: 33000, pcm: Buffer.alloc(655360, 3) });
+  await speech.end();
+  expect(desktopSpeech.mock.calls.map(([wav]) => wav.length - 44)).toEqual([
+    384000, 32000, 655360,
+  ]);
+  expect(query.mock.calls.map((call) => [call[3], call[5]])).toEqual([
+    ["Folio, leave", 11000],
+    ["the browser", 12000],
+    ["open", 33000],
+    ["Folio, take notes", 35000],
+  ]);
+  expect(send.mock.calls).toEqual([["Folio, take notes", 35000]]);
+  expect(error).not.toHaveBeenCalled();
+});
+
+test("a quiet poll immediately after a gap allows the next spoken request", async () => {
+  const desktopSpeech = async () => ({
+    language: "en",
+    segments: [{ text: "Folio, share screen", start: 0, end: 1 }],
+  });
+  const who = "Google Meet";
+  const send = mock();
+  const query = mock(async () => ({ count: 1 }));
+  const speech = transcription("meeting", mock(), send, query, { desktopSpeech });
+  speech.gap(who);
+  speech.flush(who);
+  speech.push({ who, at: 30000, pcm: Buffer.alloc(32000) });
+  await speech.end();
+  expect(send.mock.calls).toEqual([["Folio, share screen", 30000]]);
+});
+
 test("a speech outage marks gaps, suppresses incomplete speech and resumes after a pause", async () => {
   const sleep = spyOn(Bun, "sleep").mockResolvedValue();
   const requests = [];

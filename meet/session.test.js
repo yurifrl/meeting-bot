@@ -220,6 +220,7 @@ async function runMeeting(
         state: step.state || "Joined · waiting for audio",
         otherParticipants: step.others,
         chunks: step.chunks || [silence],
+        audioGap: step.audioGap,
         done: step.done,
       };
     },
@@ -237,16 +238,19 @@ async function runMeeting(
       "abc-defg-hij",
       browser,
       speech,
-      async (script) =>
-        login.length
-          ? login.shift()
-          : runInNewContext(script, {
-              location,
-              window,
-              document,
-              Date,
-              Event,
-            }),
+      async (script) => {
+        if (login.length) return login.shift();
+        const before = polls.length;
+        const sample = runInNewContext(script, {
+          location,
+          window,
+          document,
+          Date,
+          Event,
+        });
+        if (polls.length > before) steps[before]?.afterRead?.(s, window);
+        return sample;
+      },
       env,
     );
   } finally {
@@ -262,6 +266,144 @@ async function runMeeting(
   expect(speech.end).toHaveBeenCalledTimes(1);
   return { s, polls, states, sent, field };
 }
+
+test("recovering a lost response cannot repeat a chat send, action or audio frame", async () => {
+  const speech = { push: mock(), end: mock() };
+  const { s, sent, polls } = await runMeeting(
+    [
+      { at: 0 },
+      { at: 750, onPoll: (s) => s.notify(notices.ready) },
+      {
+        at: 2250,
+        text: "@Folio open the editor",
+        chunks: [Buffer.alloc(8192, 1).toString("base64")],
+        afterRead() {
+          throw Error("reply lost after the browser handled the poll");
+        },
+      },
+      { at: 3000 },
+      { at: 3750, done: true },
+    ],
+    speech,
+  );
+  expect(sent).toEqual([notices.ready]);
+  expect(polls).toHaveLength(5);
+  expect(s.forward.mock.calls).toEqual([
+    ["chat", "@Folio open the editor", 2250],
+  ]);
+  expect(speech.push).toHaveBeenCalledTimes(1);
+});
+
+test("recovery stops on a replaced document without touching Join again", async () => {
+  const { polls } = await runMeeting(
+    [
+      { at: 0 },
+      {
+        at: 750,
+        afterRead(_, window) {
+          window.folioPoll.active = false;
+          throw Error("navigation");
+        },
+      },
+    ],
+    { end: mock() },
+  );
+  expect(polls).toEqual([false, false]);
+});
+
+test("a persistent browser failure is bounded and ends capture once", async () => {
+  const fail = mock(() => {
+    throw Error("private browser output");
+  });
+  const { polls } = await runMeeting(
+    [{ at: 0 }, ...[750, 1500, 2250].map((at) => ({ at, onPoll: fail }))],
+    { end: mock() },
+    account,
+    undefined,
+    { meet: "Meet browser stopped responding during capture." },
+  );
+  expect(fail).toHaveBeenCalledTimes(3);
+  expect(polls).toHaveLength(4);
+});
+
+test("a missing poll breaks an empty-room streak", async () => {
+  const { s } = await runMeeting(
+    [
+      { at: 0 },
+      { at: 750, others: false },
+      {
+        at: 1500,
+        onPoll() {
+          throw Error("transient");
+        },
+      },
+      { at: 4500, others: false },
+      { at: 5250, others: true },
+      { at: 6000, done: true },
+    ],
+    { end: mock() },
+    { ...account, FOLIO_MEET_ALONE_MINUTES: "0.05" },
+  );
+  expect(s.leaveReason).toBeUndefined();
+});
+
+test("a gap breaks the speech batch before the next available audio", async () => {
+  const calls = [];
+  await runMeeting(
+    [
+      { at: 0 },
+      {
+        at: 24000,
+        audioGap: true,
+        chunks: [Buffer.alloc(8192, 1).toString("base64")],
+      },
+      { at: 24750, done: true },
+    ],
+    {
+      gap: (who) => calls.push(who),
+      push: () => calls.push("audio"),
+      end: mock(),
+    },
+    account,
+    undefined,
+    { speech: "Some Meet audio was lost. The transcript may have gaps." },
+  );
+  expect(calls).toEqual(["Google Meet", "audio"]);
+});
+
+test("a stalled poll cannot starve or overlap presentation checks", async () => {
+  const refresh = mock(async () => {});
+  const token = {};
+  const timer = spyOn(globalThis, "setInterval").mockReturnValue(token);
+  const clear = spyOn(globalThis, "clearInterval").mockImplementation(() => {});
+  try {
+    await runMeeting(
+      [
+        {
+          at: 0,
+          onPoll(s) {
+            s.presentation = { status: { state: "sharing" }, refresh, close: mock() };
+          },
+        },
+        {
+          at: 750,
+          onPoll() {
+            const [tick] = timer.mock.calls[0];
+            tick();
+            tick();
+          },
+        },
+        { at: 1500, done: true },
+      ],
+      { end: mock() },
+    );
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(clear).toHaveBeenCalledWith(token);
+  } finally {
+    timer.mockRestore();
+    clear.mockRestore();
+  }
+});
 
 async function mutedDeparture(steps, reason, env = account) {
   const flush = mock();
