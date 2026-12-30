@@ -70,6 +70,8 @@ export function installTools(s, code, browser, desktops, meeting) {
     }
     if (
       handoff &&
+      admitted(s) &&
+      !signal?.aborted &&
       !turn?.aborted &&
       Date.now() >= deadline &&
       desktops.state(id) !== "ready"

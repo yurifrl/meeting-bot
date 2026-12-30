@@ -1,5 +1,6 @@
 import { SQL } from "bun";
 import { expect, test } from "bun:test";
+import { appendChat } from "../db.js";
 import { inviteService, meetingLock, pairBrowser } from "./invite-service.js";
 
 const origin = "https://folio.test";
@@ -141,6 +142,57 @@ test("concurrent invitations share a Listener and replay stays blocked after res
   expect(rooms[1].id).not.toBe(first.id);
   await pairBrowser(db, "revoke");
   expect((await send()).status).toBe(401);
+});
+
+test("room changes preserve chat and reject late writes and replays", async () => {
+  await using sql = new SQL("sqlite://:memory:");
+  const { db, send, rooms } = await fixture(sql);
+  expect((await send()).status).toBe(202);
+  const { id } = rooms[0];
+  const next = "ddd-eeee-fff";
+  const row = {
+    event: "first",
+    speaker: "Participant",
+    body: "Same message ID in a different room",
+    ms: 1200,
+    bot: false,
+  };
+  await sql`update meet_links set code=${next} where meeting=${id}`;
+  expect(await appendChat(db, id, { ...row, event: "late" }, code)).toBe(0);
+  expect(await appendChat(db, id, row, next)).toBe(1);
+  expect(await appendChat(db, id, row, next)).toBe(0);
+  await sql`update meet_links set code=${code} where meeting=${id}`;
+  expect(await appendChat(db, id, row, code)).toBe(0);
+  expect(await sql`select code,event,body from meet_chat order by ms`).toEqual([
+    { code, event: "first", body: command },
+    { code: next, event: "first", body: row.body },
+  ]);
+});
+
+test("a move reserves both rooms and its workspace, releases on error, and never blocks unrelated calls", async () => {
+  const lock = meetingLock();
+  const gate = Promise.withResolvers();
+  const order = [];
+  const move = lock(["workspace", code, "ddd-eeee-fff"], async () => {
+    await gate.promise;
+    order.push("move");
+    throw Error("move failed");
+  });
+  const next = [
+    lock(code, () => order.push("old")),
+    lock("ddd-eeee-fff", () => order.push("new")),
+    lock("workspace", () => order.push("close")),
+    lock(["ddd-eeee-fff", code], () => order.push("reverse")),
+  ];
+  await lock("ggg-hhhh-iii", () => order.push("unrelated"));
+  expect(order).toEqual(["unrelated"]);
+  gate.resolve();
+  await expect(move).rejects.toThrow("move failed");
+  await Promise.all(next);
+  expect(order.slice(0, 2)).toEqual(["unrelated", "move"]);
+  expect(order.indexOf("reverse")).toBeGreaterThan(order.indexOf("old"));
+  expect(order.indexOf("reverse")).toBeGreaterThan(order.indexOf("new"));
+  expect(order).toContain("close");
 });
 
 test("parallel invitations across rooms share the eight-per-minute limit", async () => {

@@ -236,6 +236,8 @@ export function desktopPool(
     closeClients(entry);
   }
   function idle(id, entry) {
+    // Moving the Listener briefly disconnects it from both calls.
+    if (entry.releaseMove) return false;
     const call = entry.meet && connection(id);
     // An admin can explicitly start a desktop after the Listener has left.
     // Only a desktop that actually served a call should expire on disconnect.
@@ -464,6 +466,22 @@ export function desktopPool(
   return {
     reconcile,
     start,
+    holdForMove(id) {
+      const entry = desired.get(id);
+      if (!entry) return () => {};
+      function release(moved) {
+        if (entry.releaseMove !== release) return;
+        entry.releaseMove = undefined;
+        if (!moved || desired.get(id) !== entry) return;
+        // Keep the pod and its viewers, but track only the new room's roster.
+        entry.meet = true;
+        entry.inCall = !!connection(id)?.active;
+        entry.emptySince = null;
+        entry.seen = now();
+      }
+      entry.releaseMove = release;
+      return release;
+    },
     stop(id) {
       switchedOff.delete(id);
       beforeStart.get(id)?.abort("lost");

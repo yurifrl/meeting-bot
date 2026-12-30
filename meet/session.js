@@ -302,6 +302,7 @@ export async function monitor(
     await Promise.all([
       s.presentation?.close(),
       browser("close").catch(() => {
+        s.browserCloseFailed = true;
         s.errors.meet ??= "Could not confirm Meet browser shutdown";
       }),
       speech.end(),

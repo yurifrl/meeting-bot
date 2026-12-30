@@ -34,7 +34,12 @@
       <div id="meetingNotice" role="status"></div>
       <div class="heading">
         <h1></h1>
-        <div id="meta"></div>
+        <div class="row">
+          <div id="meta"></div>
+          <button id="changeMeeting" aria-haspopup="dialog" hidden>
+            Change meeting
+          </button>
+        </div>
       </div>
       <section id="live" hidden>
         <div class="row" id="connectRow">
@@ -249,6 +254,29 @@
           ><button type="submit" class="primary" id="startCall">
             Start local call
           </button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="changeMeetingDialog" aria-labelledby="changeMeetingTitle">
+      <form id="changeMeetingForm" novalidate>
+        <h2 id="changeMeetingTitle"></h2>
+        <label>
+          Google Meet link
+          <input
+            id="changeMeetingLink"
+            type="url"
+            required
+            autocomplete="off"
+            spellcheck="false"
+            aria-describedby="changeMeetingHint changeMeetingStatus"
+            placeholder="https://meet.google.com/abc-defg-hij"
+          />
+        </label>
+        <small id="changeMeetingHint"></small>
+        <p id="changeMeetingStatus" role="status"></p>
+        <div class="row">
+          <button id="cancelMeetingChange" type="button">Cancel</button>
+          <button id="saveMeeting" type="submit" class="primary">Save link</button>
         </div>
       </form>
     </dialog>

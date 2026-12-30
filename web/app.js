@@ -16,7 +16,7 @@ let m,
   feedKey = "",
   nameKey = "",
   stale = false,
-  busy = false;
+  refreshing;
 function toast(t) {
   $("output").hidden = false;
   $("output").textContent = t;
@@ -191,6 +191,93 @@ form.onsubmit = async (e) => {
     $("#startCall").disabled = false;
   }
 };
+const changeMeeting = $("#changeMeeting");
+const changeDialog = $("#changeMeetingDialog");
+const changeLink = $("#changeMeetingLink");
+const changeStatus = $("#changeMeetingStatus");
+const saveMeeting = $("#saveMeeting");
+const cancelChange = $("#cancelMeetingChange");
+let previousLink;
+let savingLink = false;
+
+function renderMeetingChange() {
+  changeMeeting.hidden =
+    !admin || !google || !localCalls || m.closed || m.source !== "local";
+  changeMeeting.textContent = m.googleMeet ? "Change meeting" : "Add Meet link";
+  changeMeeting.disabled =
+    stale ||
+    savingLink ||
+    $("#connect").disabled ||
+    pendingTool?.name === "leave";
+  if (!changeDialog.open || savingLink) return;
+  const changed = (m.meetLink ?? null) !== previousLink;
+  const moving = m.googleMeet && m.connection.active;
+  saveMeeting.disabled = changeMeeting.disabled || m.closed || changed;
+  saveMeeting.textContent = moving ? "Move bot" : "Save link";
+  let hint = "The desktop and history stay here. ";
+  if (m.closed) hint = "This meeting has ended.";
+  else if (changed)
+    hint = "The link changed elsewhere. Reopen this form to see the latest link.";
+  else if (stale) hint = "Waiting for Folio to reconnect…";
+  else if (moving) {
+    hint += "Folio leaves this call and joins the new one.";
+    if (["sharing", "starting"].includes(m.connection.presentation?.state))
+      hint += " Sharing stops. Choose Share screen to present again.";
+  } else hint += "Save the link, then choose Join Meet when ready.";
+  $("#changeMeetingHint").textContent = hint;
+}
+changeMeeting.onclick = () => {
+  if (changeMeeting.disabled || changeMeeting.hidden) return;
+  voice.discard();
+  previousLink = m.meetLink ?? null;
+  changeLink.value = previousLink ?? "";
+  changeStatus.textContent = "";
+  $("#changeMeetingTitle").textContent = changeMeeting.textContent;
+  changeDialog.showModal();
+  renderMeetingChange();
+  changeLink.select();
+};
+cancelChange.onclick = () => changeDialog.close();
+changeDialog.oncancel = (event) => {
+  if (savingLink) event.preventDefault();
+};
+changeDialog.onclose = () => (changeLink.value = "");
+changeLink.oninput = () => (changeStatus.textContent = "");
+$("#changeMeetingForm").onsubmit = async (event) => {
+  event.preventDefault();
+  if (saveMeeting.disabled || savingLink || stale) return;
+  const link = changeLink.value.trim();
+  if (!link) {
+    changeStatus.textContent = "Enter a Google Meet link.";
+    changeLink.focus();
+    return;
+  }
+  savingLink = saveMeeting.disabled = true;
+  cancelChange.disabled = changeLink.readOnly = true;
+  changeStatus.textContent = m.connection.active
+    ? "Moving Folio…"
+    : "Saving link…";
+  renderMeetTools();
+  try {
+    await api(
+      m.id + "/change-meeting",
+      { link, previous: previousLink },
+      AbortSignal.timeout(60000),
+    );
+    changeDialog.close();
+    // A poll started before the move may still return the old call.
+    if (refreshing) await refreshing;
+    await refresh();
+  } catch (error) {
+    if (!changeDialog.open) throw error;
+    changeStatus.textContent = error.status
+      ? error.message
+      : "Could not confirm the change. Check the current link before retrying.";
+  } finally {
+    savingLink = cancelChange.disabled = changeLink.readOnly = false;
+    renderMeetTools();
+  }
+};
 $("#mobile").onchange = (e) => {
   if (e.target.value === "new") {
     $("#new").click();
@@ -221,8 +308,10 @@ $("#end").onclick = async () => {
 };
 $("#export").onclick = () => {
   const a = el("a", "");
+  const { meetLink, chat, ...workspace } = m;
+  if (chat) workspace.chat = chat.map(({ code, ...message }) => message);
   a.href = URL.createObjectURL(
-    new Blob([JSON.stringify(m, null, 2)], { type: "application/json" }),
+    new Blob([JSON.stringify(workspace, null, 2)], { type: "application/json" }),
   );
   a.download = "folio-" + m.id + ".json";
   a.click();
@@ -382,6 +471,7 @@ window.addEventListener("message", (e) => {
 });
 $("#connect").onclick = async () => {
   $("#connect").disabled = true;
+  renderMeetingChange();
   try {
     frame.hidden = true;
     frame.removeAttribute("src");
@@ -393,17 +483,21 @@ $("#connect").onclick = async () => {
     await refresh();
   } finally {
     $("#connect").disabled = false;
+    renderMeetingChange();
   }
 };
 let pendingTool;
 const meetTools = $("#meetTools");
 function renderMeetTools() {
+  renderMeetingChange();
+  $("#connectRow").inert = savingLink;
   const { active, admitted, presentation, freefall } = m.connection;
   meetTools.hidden =
     !admin ||
     !desktops ||
     !m.googleMeet ||
     m.closed ||
+    savingLink ||
     !active ||
     !admitted ||
     presentation?.state === "closed";
@@ -565,7 +659,7 @@ function renderDesktop() {
   $("#desktopHint").textContent = onDemand
     ? m.connection.active
       ? "Screen sharing and Freefall tasks start the desktop automatically."
-      : "Start a desktop here. Use Reconnect to join Meet again."
+      : "You can start the desktop before joining Meet."
     : "Temporary desktop. Save your files before leaving the meeting.";
   $("#startDesktop").hidden = !stopped;
   $("#expandDesktop").hidden = !show;
@@ -612,7 +706,7 @@ async function renderSession() {
       c.state ||
       "Disconnected";
     $("#connect").hidden = c.active;
-    $("#connect").textContent = "Reconnect";
+    $("#connect").textContent = c.state ? "Reconnect" : "Join Meet";
     return;
   }
   $("#status").textContent = m.closed
@@ -679,9 +773,15 @@ function renderChat() {
   // History is immutable, but a late message can precede one already on screen.
   for (const [i, message] of m.chat.entries()) {
     const existing = chat.children[i];
-    if (existing?.dataset.event === message.event) continue;
+    const code = message.code ?? "";
+    if (
+      existing?.dataset.event === message.event &&
+      existing.dataset.code === code
+    )
+      continue;
     const row = el("div", "");
     row.dataset.event = message.event;
+    row.dataset.code = code;
     const heading = el("div", "");
     heading.className = "row";
     heading.append(el("bdi", message.speaker));
@@ -706,6 +806,8 @@ function render() {
     dateStyle: "medium",
     timeStyle: "short",
   });
+  if (admin && m.meetLink)
+    $("#meta").textContent += " · " + new URL(m.meetLink).pathname.slice(1);
   $("#count").textContent =
     m.segments.length === 1 ? "1 entry" : m.segments.length + " entries";
   renderChat();
@@ -767,9 +869,10 @@ function render() {
 const meetingPanels = document.querySelectorAll(
   "header div, article section, .rail",
 );
-async function refresh() {
-  if (busy) return;
-  busy = true;
+function refresh() {
+  return (refreshing ??= refreshWorkspace());
+}
+async function refreshWorkspace() {
   try {
     const list = await read("meetings");
     const id = location.hash.slice(1) || list[0]?.id;
@@ -814,7 +917,14 @@ async function refresh() {
       }
       $("#mobile").value = id;
     }
-    m = await read(id);
+    const next = await read(id);
+    if (m && m.meetLink !== next.meetLink) {
+      // Keep the desktop iframe, but invalidate controls tied to the old call.
+      voice.show(null);
+      pendingTool = null;
+      feedKey = "";
+    }
+    m = next;
     if ($(".rail").hidden) {
       // The first invitation can arrive while the new meeting form is open.
       for (const n of meetingPanels) n.hidden = false;
@@ -829,7 +939,7 @@ async function refresh() {
     await renderSession();
     setStale(false);
   } finally {
-    busy = false;
+    refreshing = null;
   }
 }
 await refresh();

@@ -8,10 +8,26 @@ create table if not exists meet_links(
  code text not null check(code ~ '^[a-z]{3}-[a-z]{4}-[a-z]{3}$')
 );
 create table if not exists meet_chat(
- meeting uuid references meet_links on delete cascade, event text,
+ meeting uuid references meet_links on delete cascade, code text not null, event text,
  speaker text not null, body text not null, ms bigint not null, bot boolean not null,
- primary key(meeting,event)
+ primary key(meeting,code,event)
 );
+-- Older workspaces had exactly one room. Tag their history before a link can change.
+do $chat_rooms$
+begin
+ -- Serialize migrations without blocking ordinary reads or writes on later boots.
+ lock table meet_chat in share update exclusive mode;
+ if not exists (
+   select 1 from pg_attribute
+   where attrelid='meet_chat'::regclass and attname='code' and not attisdropped
+ ) then
+   alter table meet_chat add column code text;
+   update meet_chat c set code=l.code from meet_links l where l.meeting=c.meeting;
+   alter table meet_chat drop constraint meet_chat_pkey,
+     add primary key(meeting,code,event);
+ end if;
+end
+$chat_rooms$;
 create table if not exists segments(
  meeting uuid references meetings, event text, speaker text not null, body text not null, lang text, ms bigint not null,
  primary key(meeting,event)

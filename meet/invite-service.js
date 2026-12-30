@@ -40,15 +40,18 @@ export async function pairBrowser(db, op) {
   return Response.json({ token }, { headers: { "Cache-Control": "no-store" } });
 }
 
-// One server owns all Listener sessions. Serialize both invitation and
-// manual creation for a room until connect() has registered its Listener.
+// One server owns all Listeners. A move reserves its workspace UUID and
+// both room codes in one step, so even simultaneous A→B and B→A cannot race.
 export function meetingLock() {
   const rooms = new Map();
-  return (code, action) => {
-    const pending = (rooms.get(code) || Promise.resolve()).then(action, action);
-    rooms.set(code, pending);
+  return (keys, action) => {
+    const ids = new Set([keys].flat().filter(Boolean));
+    const prior = Array.from(ids, (id) => rooms.get(id)).filter(Boolean);
+    const pending = Promise.allSettled(prior).then(() => action());
+    for (const id of ids) rooms.set(id, pending);
     const release = () => {
-      if (rooms.get(code) === pending) rooms.delete(code);
+      for (const id of ids)
+        if (rooms.get(id) === pending) rooms.delete(id);
     };
     pending.then(release, release);
     return pending;

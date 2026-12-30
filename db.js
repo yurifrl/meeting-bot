@@ -29,12 +29,20 @@ export async function append(q, id, event, speaker, body, lang, ms) {
   return result.count;
 }
 
-export async function appendChat(q, id, { event, speaker, body, ms, bot }) {
+export async function appendChat(
+  q,
+  id,
+  { event, speaker, body, ms, bot },
+  expectedCode = null,
+) {
+  // A delayed write from a departed Listener must not enter the new room.
   const result =
-    await q`insert into meet_chat(meeting,event,speaker,body,ms,bot)
-    select id,${event},${speaker},${body},${ms},${bot} from meetings
-    where id=${id} and not closed on conflict do nothing`;
-  return result.count;
+    await q`insert into meet_chat(meeting,code,event,speaker,body,ms,bot)
+    select m.id,l.code,${event},${speaker},${body},${ms},${bot}
+    from meetings m join meet_links l on l.meeting=m.id
+    where m.id=${id} and not m.closed and l.code=coalesce(${expectedCode},l.code)
+    on conflict do nothing returning 1`;
+  return result.length;
 }
 
 export async function saveDocument(id, kind, content, revision) {

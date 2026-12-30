@@ -63,6 +63,68 @@ const uiPaths = new Set([
   "/style.css",
 ]);
 const error = (message, status = 400) => new Response(message, { status });
+const invalidLink = () =>
+  error(
+    "Enter a meet.google.com or tel.meet link with a meeting code like abc-defg-hij.",
+  );
+const linkFor = (code) => (code ? "https://meet.google.com/" + code : null);
+const linkChanged = () =>
+  error("This meeting changed. Reopen it to check the latest link.", 409);
+const occupied = () =>
+  error("Folio is already connecting or in this Meet", 409);
+
+function withCurrentRoom(m, action, target) {
+  return lock([m.id, m.code, target], async () => {
+    // Another admin could have moved or ended this workspace while we waited.
+    const [current] = await db`
+      select m.closed, l.code from meetings m
+      left join meet_links l on l.meeting=m.id where m.id=${m.id}`;
+    if (!current || current.closed) return error("Session ended", 409);
+    if (current.code !== m.code) return linkChanged();
+    return action();
+  });
+}
+
+function changeMeeting(m, data) {
+  const code = meetCode(data?.link);
+  if (!code) return invalidLink();
+  if (data.previous !== linkFor(m.code)) return linkChanged();
+  if (!hasGoogle || !status("").enabled)
+    return error("Google Meet is disabled on this server", 409);
+  async function move() {
+    if (code === m.code) return json(true);
+    if (await activeRoom(db, code, status)) return occupied();
+    const release = desktops.holdForMove(m.id);
+    let moved = false;
+    try {
+      const prior = await disconnect(m.id);
+      if (prior?.browserCloseFailed)
+        return error("Could not confirm departure. The link is unchanged.", 409);
+      // Preserve the workspace, chat history and pod. Never keep a database
+      // transaction open while the old Listener drains its final writes.
+      const saved = m.code
+        ? await db`update meet_links set code=${code}
+            where meeting=${m.id} and code=${m.code} returning meeting`
+        : await db`insert into meet_links(meeting,code) values(${m.id},${code})
+            on conflict do nothing returning meeting`;
+      if (!saved.length) return linkChanged();
+      moved = true;
+      if (prior?.running) await connect({ ...m, code }, desktops);
+      return json(true);
+    } catch {
+      return error(
+        moved
+          ? "Link saved. Use Reconnect to join the new meeting."
+          : "Could not change the meeting. Check the link and connection before retrying.",
+        503,
+      );
+    } finally {
+      release(moved);
+    }
+  }
+  return withCurrentRoom(m, move, code);
+}
+
 const valid = (s, max = 500) =>
   typeof s === "string" && s.trim() && s.length <= max;
 async function route(req, tailnet, server) {
@@ -166,10 +228,7 @@ async function route(req, tailnet, server) {
     const { title, live, link } = await req.json();
     if (!valid(title, 100)) return error("Enter a title");
     const code = meetCode(link);
-    if ((onlyMeet || link) && !code)
-      return error(
-        "Enter a meet.google.com or tel.meet link with a meeting code like abc-defg-hij.",
-      );
+    if ((onlyMeet || link) && !code) return invalidLink();
     if (code && (!status("").enabled || (admin && !hasGoogle)))
       return error("Google Meet is disabled on this server", 409);
     const join = async () => {
@@ -228,12 +287,13 @@ async function route(req, tailnet, server) {
     const docs = await db`select * from documents where meeting=${id}`;
     const chat =
       session && m.code
-        ? await db`select event,speaker,body,ms,bot from meet_chat where meeting=${id} order by ms,event`
+        ? await db`select code,event,speaker,body,ms,bot from meet_chat where meeting=${id} order by ms,event,code`
         : undefined;
     return json(
       {
         ...m,
         code: undefined,
+        meetLink: session ? linkFor(m.code) : undefined,
         googleMeet: !!m.code,
         segments,
         chat,
@@ -267,6 +327,15 @@ async function route(req, tailnet, server) {
   }
   const data = await req.json();
   switch (op) {
+    case "change-meeting":
+      if (
+        !admin ||
+        !desktops ||
+        m.source !== "local" ||
+        path !== "/" + id + "/change-meeting"
+      )
+        return error("Not found", 404);
+      return changeMeeting(m, data);
     case "tool":
       if (!admin || !desktops || !m.code || path !== "/" + id + "/tool")
         return error("Not found", 404);
@@ -279,28 +348,28 @@ async function route(req, tailnet, server) {
       return json(true);
     case "start-desktop":
       if (!desktops) return error("Desktop disabled", 404);
-      void desktops.start(id, !!m.code);
-      return json(true);
+      return withCurrentRoom(m, () => {
+        void desktops.start(id, !!m.code);
+        return json(true);
+      });
     case "connect":
     case "retry": {
       if (desktops && (!m.code || !hasGoogle))
         return error("Meet is unavailable", 409);
-      const reconnect = async () => {
+      return withCurrentRoom(m, async () => {
         if (m.code) {
           const room = await activeRoom(db, m.code, status);
-          if (room && room.id !== id)
-            return error("Folio is already connecting or in this Meet", 409);
+          if (room && room.id !== id) return occupied();
           if (invite) {
             const [invitation] =
-              await db`select 1 from meet_invites where meeting=${id} limit 1`;
+              await db`select 1 from meet_invites where meeting=${id} and code=${m.code} limit 1`;
             m.invited = !!invitation;
           }
         }
         if (op === "retry") await disconnect(id);
         await connect(m, desktops);
         return json(true);
-      };
-      return m.code ? lock(m.code, reconnect) : reconnect();
+      });
     }
     case "caller": {
       const grant = access(id);
@@ -308,11 +377,13 @@ async function route(req, tailnet, server) {
       return json(grant, { headers: { "Cache-Control": "no-store" } });
     }
     case "close":
-      if (desktops) void desktops.stop(id);
-      if (m.code) await disconnect(id, true);
-      await db`update meetings set closed=true,playing=null where id=${id}`;
-      if (!m.code) await disconnect(id, true);
-      break;
+      return withCurrentRoom(m, async () => {
+        if (desktops) void desktops.stop(id);
+        if (m.code) await disconnect(id, true);
+        await db`update meetings set closed=true,playing=null where id=${id}`;
+        if (!m.code) await disconnect(id, true);
+        return json(true);
+      });
     case "line":
       if (!valid(data.text, 2000)) return error("Empty input");
       await db.begin(async (tx) => {

@@ -623,8 +623,12 @@ button:disabled {
 .heading h1 {
   font-size: clamp(27px, 2.15vw, 38px);
 }
-#meta {
+.heading .row {
+  flex-wrap: wrap;
   margin: 6px 0 0;
+}
+#meta {
+  margin: 0;
 }
 article {
   max-width: none;
@@ -636,15 +640,21 @@ article {
 #live {
   padding-top: 16px;
 }
-#newForm label {
+#newForm label,
+#changeMeetingForm label {
   display: block;
   font-size: 14px;
   margin-top: 16px;
 }
-#newForm input {
+#newForm input,
+#changeMeetingLink {
   margin: 6px 0;
 }
-#explain {
+#changeMeetingLink {
+  font-size: 16px;
+}
+#explain,
+#changeMeetingStatus {
   font-size: 13px;
   color: var(--soft);
 }

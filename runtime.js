@@ -1,6 +1,6 @@
 import { monitor } from "./meet/session.js";
 import { startSpeaker } from "./meet/audio.js";
-import { installTools, runTool } from "./meet/tools.js";
+import { installTools, leaveMeeting, runTool } from "./meet/tools.js";
 import { adminVoice } from "./meet/admin-voice.js";
 import { transcription } from "./stream.js";
 import { db, appendChat } from "./db.js";
@@ -234,7 +234,7 @@ export async function connect(m, desktops) {
       state: null,
     };
     if (process.env.FOLIO_ADMIN_ORIGIN) {
-      s.saveChat = (row) => appendChat(db, m.id, row);
+      s.saveChat = (row) => appendChat(db, m.id, row, m.code);
       s.invited = m.invited;
     }
     sessions.set(m.id, s);
@@ -314,12 +314,16 @@ export function access(id) {
 export async function disconnect(id, end = false) {
   const s = sessions.get(id);
   if (!s) return;
-  s.stopped = true;
   if (s.meet) {
+    // Cancel tools immediately, then drain the old browser, speech and chat
+    // before the same workspace can accept a new Listener.
+    const running = !s.stopped && !s.finished;
+    leaveMeeting(s, s.leaveReason);
     await s.meet;
     if (sessions.get(id) === s) sessions.delete(id);
-    return;
+    return { running, browserCloseFailed: !!s.browserCloseFailed };
   }
+  s.stopped = true;
   sessions.delete(id);
   for (const [key, data] of tickets) if (data.s === s) tickets.delete(key);
   for (const ws of s.peers.values()) ws.close();

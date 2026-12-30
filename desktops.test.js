@@ -576,6 +576,97 @@ async function provisioned(request) {
   return { ...env, pod };
 }
 
+test("a room move keeps the pod, viewer and Freefall switch through disconnect and resets the empty timer", async () => {
+  const { pool, call, advance, creates, pods, pod } = await provisioned();
+  call.otherParticipants = false;
+  await pool.reconcile();
+  const viewer = { close: mock() };
+  const server = {
+    upgrade(_, { data }) {
+      data.entry.clients.add(viewer);
+      data.entry.setFreefall(false);
+      return true;
+    },
+  };
+  expect(pool.upgrade(id, {}, server, () => true)).toBeUndefined();
+  advance(85000);
+  const release = pool.holdForMove(id);
+  Object.assign(call, { active: false, state: "Disconnected" });
+  advance(100000);
+  await pool.reconcile();
+  expect(pool.state(id)).toBe("ready");
+  Object.assign(call, { active: true, state: "Transcribing" });
+  release(true);
+  await pool.reconcile();
+  advance(89999);
+  await pool.reconcile();
+  expect(pods.get("folio-" + id)).toBe(pod);
+  expect(creates()).toBe(1);
+  expect(viewer.close).not.toHaveBeenCalled();
+  expect(pool.freefallEnabled(id)).toBe(false);
+  advance(1);
+  await pool.reconcile();
+  expect(pods.size).toBe(0);
+  expect(viewer.close).toHaveBeenCalledTimes(1);
+});
+
+test("attaching a Meet promotes a standalone desktop to the new Listener's lifecycle", async () => {
+  const { pool, pods, advance, call } = setup(async (_, path) =>
+    path === "handoff" ? { ready: true } : configured,
+  );
+  call.active = false;
+  await pool.start(id, false);
+  const pod = pods.get("folio-" + id);
+  pod.status = readyPod;
+  await pool.reconcile();
+  expect(pool.agent(id)).toBeUndefined();
+  const release = pool.holdForMove(id);
+  call.active = true;
+  release(true);
+  advance(100000);
+  await pool.reconcile();
+  expect(pods.get("folio-" + id)).toBe(pod);
+  expect(pool.agent(id)?.revision).toBe(configured.revision);
+  Object.assign(call, { active: false, state: "Disconnected" });
+  await pool.reconcile();
+  expect(pods.size).toBe(0);
+});
+
+test("a failed move releases the hold without changing the standalone idle deadline", async () => {
+  const { pool, advance, pods } = setup();
+  await pool.start(id, false);
+  const release = pool.holdForMove(id);
+  advance(90000);
+  await pool.reconcile();
+  expect(pods.size).toBe(1);
+  release(false);
+  await pool.reconcile();
+  expect(pods.size).toBe(0);
+});
+
+test("a cancelled startup cannot time out and stop the next Listener's desktop", async () => {
+  const { pool } = setup();
+  const session = { id, admitted: true };
+  installTools(session, "abc-defg-hij", mock(), pool, async () => ({
+    tool: "share_screen",
+  }));
+  let now = 0;
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
+  const sleep = spyOn(Bun, "sleep").mockImplementation(async () => {
+    session.stopped = true;
+    session.freefall.close();
+    now = 600000;
+  });
+  try {
+    await session.forward("chat", "share please");
+    expect(pool.state(id)).toBe("starting");
+  } finally {
+    sleep.mockRestore();
+    clock.mockRestore();
+    session.freefall.close();
+  }
+});
+
 const slowRead = new DOMException("slow read", "TimeoutError");
 test("a pending Meet voice request survives slow pod lists and runs exactly once after handoff", async () => {
   const jobs = [];

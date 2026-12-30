@@ -644,7 +644,44 @@ agent-browser wait --fn '/open.*browser/i.test(document.querySelector("#feed")?.
 agent-browser screenshot "$RUNNER_TEMP/folio-dial-in-1440x1040.png"
 api --json '{"title":"Same room","link":"https://meet.google.com/aaa-bbbb-ccc"}' "$url/meetings" |
   jq -e --arg id "$meeting" '. == $id'
-agent-browser close
+echo "A tel.meet link in New meeting reached the call and saved speech. The canonical link reused the same Listener."
+
+# Move an active presentation. The same desktop and history must survive
+# while the next room is in the lobby, with presentation off by default.
+pod="pod/folio-$meeting"
+tool share_screen
+wait_for_call '.desktop == "ready" and .connection.presentation.state == "sharing"'
+uid=$(kubectl -n folio-desktops get "$pod" -o jsonpath='{.metadata.uid}')
+agent-browser wait --fn 'document.querySelector("#desktop")?.contentDocument?.querySelector("canvas[data-live]")' --timeout 45000
+agent-browser eval 'window.originalDesktop = document.querySelector("#desktop").contentDocument; true'
+agent-browser click '#changeMeeting'
+agent-browser fill '#changeMeetingLink' 'https://tel.meet/not-a-room'
+agent-browser click '#saveMeeting'
+agent-browser wait --fn 'document.querySelector("#changeMeetingStatus").textContent.includes("meeting code")'
+api "$url/$meeting" | jq -e '.connection.admitted and .connection.presentation.state == "sharing"'
+phase lobby
+agent-browser fill '#changeMeetingLink' 'https://tel.meet/ddd-eeee-fff'
+agent-browser screenshot "$RUNNER_TEMP/folio-change-1440x1040.png"
+agent-browser click '#saveMeeting'
+agent-browser wait --fn '!document.querySelector("#changeMeetingDialog").open && document.querySelector("#meta").textContent.includes("ddd-eeee-fff")' --timeout 60000
+wait_for_call '.connection.state == "Waiting for admission"'
+jq -e '.meetLink == "https://meet.google.com/ddd-eeee-fff" and .desktop == "ready" and
+  (.connection.admitted == false) and (.segments|length == 1)' <<<"$call"
+phase listen
+wait_for_call '.connection.admitted and .connection.presentation.state == "idle" and
+  (.segments|length >= 2) and .desktop == "ready"'
+[[ "$(kubectl -n folio-desktops get "$pod" -o jsonpath='{.metadata.uid}')" == "$uid" ]]
+agent-browser wait --fn 'window.originalDesktop === document.querySelector("#desktop").contentDocument && document.querySelectorAll("#feed p").length >= 2'
+agent-browser screenshot "$RUNNER_TEMP/folio-moved-1440x1040.png"
+stale='{"previous":"https://meet.google.com/aaa-bbbb-ccc","link":"https://meet.google.com/ggg-hhhh-iii"}'
+[[ "$(api -o /dev/null -w '%{http_code}' --json "$stale" "$url/$meeting/change-meeting" || true)" == 409 ]]
 tool leave
 wait_for_call '.connection.active == false'
-echo "A tel.meet link in New meeting reached the call and saved speech. The canonical link reused the same Listener."
+agent-browser wait '#connect:not([hidden])'
+agent-browser click '#changeMeeting'
+agent-browser fill '#changeMeetingLink' 'https://meet.google.com/aaa-bbbb-ccc'
+agent-browser click '#saveMeeting'
+agent-browser wait --fn '!document.querySelector("#changeMeetingDialog").open && document.querySelector("#meta").textContent.includes("aaa-bbbb-ccc")'
+api "$url/$meeting" | jq -e '.connection.active == false and (.segments|length >= 2)'
+agent-browser close
+echo "An active move kept the desktop and transcript private. Editing a stopped meeting did not rejoin."
