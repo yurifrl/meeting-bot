@@ -153,7 +153,7 @@ test("Meet chat writes deduplicate by meeting and event, preserve text and rejec
   const q = new SQL("sqlite://:memory:");
   try {
     await q`create table meetings(id uuid primary key, closed boolean)`;
-    await q`create table meet_links(meeting uuid primary key)`;
+    await q`create table meet_links(meeting uuid primary key, code text not null)`;
     const schema = await Bun.file(
       new URL("../schema.sql", import.meta.url),
     ).text();
@@ -161,7 +161,7 @@ test("Meet chat writes deduplicate by meeting and event, preserve text and rejec
       schema.match(/create table if not exists meet_chat[\s\S]*?;/)[0],
     );
     await q`insert into meetings values('first',false),('second',false)`;
-    await q`insert into meet_links values('first'),('second')`;
+    await q`insert into meet_links values('first','aaa-bbbb-ccc'),('second','aaa-bbbb-ccc')`;
     const row = {
       event: "1",
       speaker: "Jo",
@@ -176,7 +176,12 @@ test("Meet chat writes deduplicate by meeting and event, preserve text and rejec
     expect(await appendChat(q, "first", { ...row, event: "2" })).toBe(0);
     const saved = await q`select * from meet_chat where meeting='first'`;
     expect(saved).toHaveLength(1);
-    expect(saved[0]).toEqual({ meeting: "first", ...row, bot: 0 });
+    expect(saved[0]).toEqual({
+      meeting: "first",
+      code: "aaa-bbbb-ccc",
+      ...row,
+      bot: 0,
+    });
   } finally {
     await q.close();
   }

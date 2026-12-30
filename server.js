@@ -72,6 +72,8 @@ const linkChanged = () =>
   error("This meeting changed. Reopen it to check the latest link.", 409);
 const occupied = () =>
   error("Folio is already connecting or in this Meet", 409);
+const departureFailed = () =>
+  error("Could not confirm departure. The link is unchanged.", 409);
 
 function withCurrentRoom(m, action, target) {
   return lock([m.id, m.code, target], async () => {
@@ -98,8 +100,7 @@ function changeMeeting(m, data) {
     let moved = false;
     try {
       const prior = await disconnect(m.id);
-      if (prior?.browserCloseFailed)
-        return error("Could not confirm departure. The link is unchanged.", 409);
+      if (prior?.browserCloseFailed) return departureFailed();
       // Preserve the workspace, chat history and pod. Never keep a database
       // transaction open while the old Listener drains its final writes.
       const saved = m.code
@@ -339,7 +340,9 @@ async function route(req, tailnet, server) {
     case "tool":
       if (!admin || !desktops || !m.code || path !== "/" + id + "/tool")
         return error("Not found", 404);
-      if (!(await meetingTool(id, data.name)))
+      if (
+        !(await meetingTool(id, data.name, req.headers.get("X-Folio-Listener")))
+      )
         return error("Meet could not confirm the requested action", 409);
       return json(true);
     case "presence":
@@ -356,6 +359,7 @@ async function route(req, tailnet, server) {
     case "retry": {
       if (desktops && (!m.code || !hasGoogle))
         return error("Meet is unavailable", 409);
+      if (desktops && data?.previous !== linkFor(m.code)) return linkChanged();
       return withCurrentRoom(m, async () => {
         if (m.code) {
           const room = await activeRoom(db, m.code, status);
@@ -366,7 +370,9 @@ async function route(req, tailnet, server) {
             m.invited = !!invitation;
           }
         }
-        if (op === "retry") await disconnect(id);
+        if (op === "retry" || (m.code && !status(id).active)) {
+          if ((await disconnect(id))?.browserCloseFailed) return departureFailed();
+        }
         await connect(m, desktops);
         return json(true);
       });

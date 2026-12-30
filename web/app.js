@@ -47,7 +47,12 @@ async function api(path, data, signal) {
       : {
           method: "POST",
           signal,
-          headers: { "X-Studio": "1" },
+          headers: {
+            "X-Studio": "1",
+            ...(m?.connection.listener && /\/(tool|voice)$/.test(path)
+              ? { "X-Folio-Listener": m.connection.listener }
+              : {}),
+          },
           body: data instanceof Blob ? data : JSON.stringify(data),
         },
   );
@@ -202,7 +207,12 @@ let savingLink = false;
 
 function renderMeetingChange() {
   changeMeeting.hidden =
-    !admin || !google || !localCalls || m.closed || m.source !== "local";
+    !admin ||
+    !desktops ||
+    !google ||
+    !localCalls ||
+    m.closed ||
+    m.source !== "local";
   changeMeeting.textContent = m.googleMeet ? "Change meeting" : "Add Meet link";
   changeMeeting.disabled =
     stale ||
@@ -309,6 +319,8 @@ $("#end").onclick = async () => {
 $("#export").onclick = () => {
   const a = el("a", "");
   const { meetLink, chat, ...workspace } = m;
+  const { listener, ...connection } = m.connection;
+  workspace.connection = connection;
   if (chat) workspace.chat = chat.map(({ code, ...message }) => message);
   a.href = URL.createObjectURL(
     new Blob([JSON.stringify(workspace, null, 2)], { type: "application/json" }),
@@ -477,7 +489,7 @@ $("#connect").onclick = async () => {
     frame.removeAttribute("src");
     await api(
       m.id + (m.googleMeet || m.connection.active ? "/retry" : "/connect"),
-      {},
+      { previous: m.meetLink },
       AbortSignal.timeout(30000),
     );
     await refresh();
@@ -918,7 +930,11 @@ async function refreshWorkspace() {
       $("#mobile").value = id;
     }
     const next = await read(id);
-    if (m && m.meetLink !== next.meetLink) {
+    if (
+      m &&
+      (m.meetLink !== next.meetLink ||
+        m.connection.listener !== next.connection.listener)
+    ) {
       // Keep the desktop iframe, but invalidate controls tied to the old call.
       voice.show(null);
       pendingTool = null;

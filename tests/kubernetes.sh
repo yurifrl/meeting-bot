@@ -304,7 +304,9 @@ wait_for_marker unconfigured-2
 no_desktop
 echo "Addressed chat and speech with no key left the desktop off"
 tool() {
-  api --json "$(jq -nc --arg name "$1" '{name:$name}')" "$url/$meeting/tool" | jq -e '. == true'
+  local listener_id
+  listener_id=$(api "$url/$meeting" | jq -er .connection.listener)
+  api -H "X-Folio-Listener: $listener_id" --json "$(jq -nc --arg name "$1" '{name:$name}')" "$url/$meeting/tool" | jq -e '. == true'
 }
 tool share_screen
 wait_for_call '.desktop == "ready" and .connection.presentation.state == "sharing"'
@@ -652,6 +654,7 @@ pod="pod/folio-$meeting"
 tool share_screen
 wait_for_call '.desktop == "ready" and .connection.presentation.state == "sharing"'
 uid=$(kubectl -n folio-desktops get "$pod" -o jsonpath='{.metadata.uid}')
+previous_listener=$(jq -er .connection.listener <<<"$call")
 agent-browser wait --fn 'document.querySelector("#desktop")?.contentDocument?.querySelector("canvas[data-live]")' --timeout 45000
 agent-browser eval 'window.originalDesktop = document.querySelector("#desktop").contentDocument; true'
 agent-browser click '#changeMeeting'
@@ -674,7 +677,11 @@ wait_for_call '.connection.admitted and .connection.presentation.state == "idle"
 agent-browser wait --fn 'window.originalDesktop === document.querySelector("#desktop").contentDocument && document.querySelectorAll("#feed p").length >= 2'
 agent-browser screenshot "$RUNNER_TEMP/folio-moved-1440x1040.png"
 stale='{"previous":"https://meet.google.com/aaa-bbbb-ccc","link":"https://meet.google.com/ggg-hhhh-iii"}'
-[[ "$(api -o /dev/null -w '%{http_code}' --json "$stale" "$url/$meeting/change-meeting" || true)" == 409 ]]
+expect_conflict() {
+  [[ "$(curl --cacert cert.pem -sS -b cookies -H "Origin: $url" -H 'X-Studio: 1' -o /dev/null -w '%{http_code}' "$@")" == 409 ]]
+}
+expect_conflict --json "$stale" "$url/$meeting/change-meeting"
+expect_conflict -H "X-Folio-Listener: $previous_listener" --json '{"name":"leave"}' "$url/$meeting/tool"
 tool leave
 wait_for_call '.connection.active == false'
 agent-browser wait '#connect:not([hidden])'

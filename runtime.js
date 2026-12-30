@@ -229,6 +229,7 @@ export async function connect(m, desktops) {
   if (m.code) {
     const s = {
       id: m.id,
+      listener: crypto.randomUUID(),
       start: new Date(m.created).getTime(),
       errors: {},
       state: null,
@@ -276,12 +277,18 @@ export async function connect(m, desktops) {
     throw e;
   }
 }
-export function meetingTool(id, name) {
-  return runTool(sessions.get(id), name);
+export function meetingTool(id, name, listener) {
+  const s = sessions.get(id);
+  return s?.listener === listener && runTool(s, name);
 }
 export function meetingVoice(id, req, valid) {
   const s = sessions.get(id);
-  return adminVoice(s, req, () => sessions.get(id) === s && valid());
+  const listener = req.headers.get("X-Folio-Listener");
+  return adminVoice(
+    s,
+    req,
+    () => s?.listener === listener && sessions.get(id) === s && valid(),
+  );
 }
 export function status(id) {
   const s = sessions.get(id);
@@ -289,6 +296,7 @@ export function status(id) {
   if (s.meet)
     return {
       enabled,
+      listener: s.listener,
       active: !s.finished,
       state: s.state,
       errors: s.errors,
@@ -320,7 +328,8 @@ export async function disconnect(id, end = false) {
     const running = !s.stopped && !s.finished;
     leaveMeeting(s, s.leaveReason);
     await s.meet;
-    if (sessions.get(id) === s) sessions.delete(id);
+    // Do not let another attempt bypass an unconfirmed browser shutdown.
+    if (!s.browserCloseFailed && sessions.get(id) === s) sessions.delete(id);
     return { running, browserCloseFailed: !!s.browserCloseFailed };
   }
   s.stopped = true;
