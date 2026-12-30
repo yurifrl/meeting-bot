@@ -84,6 +84,18 @@ test("a private speaker has no hardware discovery or server secrets", async () =
   expect(existsSync(env.HOME)).toBe(false);
 });
 
+test("a cold node can take more than five seconds to expose the speaker", async () => {
+  const { spawn } = pulseProbe();
+  const time = spyOn(Date, "now").mockReturnValueOnce(0).mockReturnValue(6500);
+  try {
+    const speaker = await startSpeaker(undefined, spawn);
+    await speaker.close();
+    expect(spawn).toHaveBeenCalledTimes(2);
+  } finally {
+    time.mockRestore();
+  }
+});
+
 test("an unexpected default device aborts startup and cleans up", async () => {
   const { daemon, spawn } = pulseProbe("other");
   await expect(startSpeaker(undefined, spawn)).rejects.toThrow("Meet speaker");

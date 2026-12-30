@@ -43,6 +43,7 @@ export function desktopSource(url) {
     location.origin + location.pathname === url &&
     !!find(/^(leave call|sair da chamada|sair da ligação)/i);
   const presenting = () => window.folioPresenting(find);
+  let lastConfirmed;
   async function capture() {
     if (ended || !painted || track || !inCall())
       throw new DOMException("No presentation source", "NotAllowedError");
@@ -95,10 +96,16 @@ export function desktopSource(url) {
     },
     info() {
       pulse = performance.now();
+      // Meet can redraw the toolbar while sending the same live track.
+      // Require a positive confirmation first. A stopped track, departure
+      // or explicit stop must still take effect immediately.
+      const live = !ended && inCall();
+      const sending = live && track?.readyState === "live";
+      if (sending && presenting()) lastConfirmed = pulse;
       return {
         ready: painted > 0,
-        ended: ended || !inCall(),
-        sharing: track?.readyState === "live" && presenting(),
+        ended: !live,
+        sharing: sending && lastConfirmed !== undefined && pulse - lastConfirmed < 5000,
       };
     },
     stop,

@@ -9,7 +9,10 @@ const dialog = document.querySelector("dialog");
 const pasteText = document.querySelector("#pasteText");
 const notice = document.querySelector("output");
 const config = { codec: "avc1.42E01F", optimizeForLatency: true };
-let socket, noticeTimer;
+const retryDelays = [1000, 2000, 4000, 8000, 16000];
+let socket, noticeTimer, retryTimer;
+let attempts = 0;
+let leaving = false;
 const playback = document.querySelector("#playback");
 const micButton = document.querySelector("#mic");
 let mic;
@@ -122,6 +125,8 @@ function failed(message, reconnect = true) {
 }
 
 function connect() {
+  if (leaving || socket) return;
+  clearTimeout(retryTimer);
   status.querySelector("p").textContent = "Connecting to TailRemote…";
   retry.hidden = true;
   const url = new URL("stream", location.href);
@@ -129,13 +134,24 @@ function connect() {
   url.protocol = "wss:";
   const ws = (socket = new WebSocket(url));
   ws.binaryType = "arraybuffer";
+  let opened = false;
+  let liveAt;
+  ws.onopen = () => (opened = true);
   const timeout = setTimeout(() => ws.close(), 20000);
+  const current = () =>
+    !leaving && socket === ws && ws.readyState === WebSocket.OPEN;
   const decoder = new VideoDecoder({
     output(frame) {
-      ctx.drawImage(frame, 0, 0);
-      frame.close();
+      try {
+        if (!current()) return;
+        ctx.drawImage(frame, 0, 0);
+      } finally {
+        frame.close();
+      }
+      if (canvas.dataset.live) return;
       clearTimeout(timeout);
-      if (!canvas.dataset.live) ws.send("freefall status");
+      liveAt = performance.now();
+      ws.send("freefall status");
       canvas.dataset.live = "true";
       status.hidden = true;
     },
@@ -143,6 +159,7 @@ function connect() {
   });
   decoder.configure(config);
   ws.onmessage = ({ data }) => {
+    if (!current()) return;
     if (data === "paste sent") return notify("Paste sent to desktop.");
     if (data === "paste busy") return notify("Desktop busy. Try again.");
     if (data === "paste error") return notify("Could not paste text.");
@@ -152,23 +169,44 @@ function connect() {
     }
     const packet = new Uint8Array(data);
     if (packet[0] === 3 || packet[0] === 4) return playAudio(packet);
-    if (decoder.state !== "configured" || decoder.decodeQueueSize > 30)
+    if (
+      packet.length < 2 ||
+      decoder.state !== "configured" ||
+      decoder.decodeQueueSize > 30
+    )
       return ws.close();
-    decoder.decode(
-      new EncodedVideoChunk({
-        type: packet[0] === 1 ? "key" : "delta",
-        timestamp: Math.round(performance.now() * 1000),
-        data: new Uint8Array(data, 1),
-      }),
-    );
+    try {
+      decoder.decode(
+        new EncodedVideoChunk({
+          type: packet[0] === 1 ? "key" : "delta",
+          timestamp: Math.round(performance.now() * 1000),
+          data: new Uint8Array(data, 1),
+        }),
+      );
+    } catch {
+      ws.close();
+    }
   };
-  ws.onclose = () => {
-    mute();
-    stopPlayback();
+  ws.onclose = ({ code }) => {
     clearTimeout(timeout);
     if (decoder.state !== "closed") decoder.close();
+    if (socket !== ws) return;
+    socket = undefined;
+    mute();
+    stopPlayback();
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    failed("Desktop disconnected.");
+    if (leaving) return;
+    // A rejected upgrade can hide an HTTP 403 behind code 1006. Only retry
+    // accepted streams, and let the operator recover from policy failures.
+    if (liveAt !== undefined && performance.now() - liveAt >= 30000) attempts = 0;
+    if (
+      !opened ||
+      ![1000, 1001, 1005, 1006, 1011, 1012, 1013, 1014].includes(code) ||
+      attempts >= retryDelays.length
+    )
+      return failed("Desktop disconnected.");
+    failed("Desktop disconnected. Reconnecting…");
+    retryTimer = setTimeout(connect, retryDelays[attempts++]);
   };
 }
 
@@ -267,11 +305,16 @@ input.onbeforeinput = (event) => {
   }
 };
 addEventListener("pagehide", () => {
+  leaving = true;
+  clearTimeout(retryTimer);
   mute();
   stopPlayback();
   socket?.close();
 });
-retry.onclick = connect;
+retry.onclick = () => {
+  attempts = 0;
+  connect();
+};
 if (
   window.VideoDecoder &&
   (await VideoDecoder.isConfigSupported(config)).supported

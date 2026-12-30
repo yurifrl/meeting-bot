@@ -734,8 +734,67 @@ async function streaming() {
     list.mockRejectedValueOnce(slowRead).mockRejectedValueOnce(slowRead);
     await pool.reconcile();
   };
-  return { pool, pod, list, request, video, end, stop, frame, outage, restore };
+  return { pool, pod, list, request, video, end, stop, frame, outage, restore, streams };
 }
+
+test("a failed Freefall poll cancels work without stopping the active video", async () => {
+  const { pool, request, frame, end, video, stop, restore } = await streaming();
+  try {
+    frame();
+    const prior = pool.agent(id);
+    request.mockRejectedValueOnce(slowRead);
+    await pool.reconcile();
+    expect(prior.signal.reason).toBe("checking");
+    expect(pool.agent(id)).toBeUndefined();
+    await pool.reconcile();
+    expect(pool.agent(id)?.signal.aborted).toBe(false);
+    frame();
+    expect(video).toHaveBeenCalledTimes(2);
+    expect(end).not.toHaveBeenCalled();
+  } finally {
+    stop();
+    restore();
+  }
+});
+
+test("a dropped presentation recovers at a fresh keyframe on the same desktop", async () => {
+  const { streams, video, end, stop, frame, restore } = await streaming();
+  try {
+    frame();
+    streams[0].onerror();
+    streams[0].onclose();
+    await Bun.sleep(320);
+    expect(streams).toHaveLength(2);
+    expect(streams[1].url).toBe(streams[0].url);
+    frame();
+    streams[1].onmessage({ data: Uint8Array.of(0, 7).buffer });
+    expect(video).toHaveBeenCalledTimes(1);
+    const key = Uint8Array.of(1, 5).buffer;
+    streams[1].onmessage({ data: key });
+    expect(video).toHaveBeenLastCalledWith(key);
+    expect(end).not.toHaveBeenCalled();
+    streams[1].onclose({ code: 1008 });
+    expect(end).toHaveBeenCalledTimes(1);
+  } finally {
+    stop();
+    restore();
+  }
+});
+
+test("stopping during video recovery cancels the retry", async () => {
+  const { streams, end, stop, frame, restore } = await streaming();
+  try {
+    frame();
+    streams[0].onclose();
+    stop();
+    await Bun.sleep(320);
+    expect(streams).toHaveLength(1);
+    expect(end).toHaveBeenCalledTimes(1);
+  } finally {
+    stop();
+    restore();
+  }
+});
 
 test("a single list timeout keeps the lease, a second keeps only the established share until recovery", async () => {
   const { pool, list, frame, video, end, stop, request, outage, restore } =

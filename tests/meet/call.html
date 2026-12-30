@@ -126,8 +126,8 @@
         video.requestVideoFrameCallback(checkFrame);
         return;
       }
+      firstFrame = ctx.getImageData(0, 0, 1280, 720).data;
       if (handoff) {
-        firstFrame = ctx.getImageData(0, 0, 1280, 720).data;
         await fetch("/presented", { method: "POST" });
       }
       if (track.readyState !== "live") return;
@@ -210,7 +210,15 @@
         }, 6500);
         return;
       }
-      if (action === "evidence" && handoff) {
+      if (action === "redraw") {
+        present.ariaLabel = "Presentation controls";
+        setTimeout(() => {
+          if (!stopped) present.ariaLabel = "Stop presenting";
+        }, 2800);
+        await fetch("/redraw", { method: "POST" });
+        return;
+      }
+      if ((action === "evidence" && handoff) || action === "recovery") {
         // Require a visible change beyond a blinking caret. A frozen first
         // frame must fail even if the desktop saved the file successfully.
         ctx.drawImage(video, 0, 0);
@@ -219,8 +227,12 @@
         for (let i = 0; i < pixels.length; i += 4) {
           if (Math.abs(firstFrame[i] - pixels[i]) > 64) changes++;
         }
-        if (changes < 200) {
+        if (changes < (action === "recovery" ? 20000 : 200)) {
           phase = "retry";
+          return;
+        }
+        if (action === "recovery") {
+          await fetch("/recovered", { method: "POST" });
           return;
         }
         const body = await new Promise((resolve) => canvas.toBlob(resolve));

@@ -310,7 +310,9 @@ export function desktopPool(
       else entry.aiError = result.status || "error";
     } catch {
       if (signal.aborted) return;
-      if (entry.agent) revoke(entry, "lost");
+      // A failed Freefall status check revokes pending work. It says
+      // nothing about the separate, already authenticated video stream.
+      if (entry.agent) revoke(entry, "checking");
       if (entry.state === "ready") entry.aiError = "error";
       else entry.state = "checking";
     }
@@ -371,11 +373,22 @@ export function desktopPool(
         if (!deletionTimestamp) await pods.remove(pod);
         continue;
       }
+      const exited = pod.status?.containerStatuses?.find(
+        (c) => c.state?.terminated,
+      );
       if (
         deletionTimestamp ||
         ["Succeeded", "Failed"].includes(pod.status?.phase) ||
-        pod.status?.containerStatuses?.some((c) => c.state?.terminated)
+        exited
       ) {
+        console.warn(
+          "Desktop pod ended",
+          uid,
+          pod.status?.phase,
+          exited?.name,
+          exited?.state.terminated.reason,
+          exited?.state.terminated.exitCode,
+        );
         expire(entry);
         desired.delete(id);
         if (!deletionTimestamp) await pods.remove(pod);
@@ -405,6 +418,7 @@ export function desktopPool(
     for (const [id, entry] of desired) {
       if (existing.has(id)) continue;
       if (entry.connected) {
+        console.warn("Desktop pod disappeared", entry.uid);
         expire(entry);
         desired.delete(id);
         continue;
@@ -513,26 +527,68 @@ export function desktopPool(
       const entry = desired.get(id);
       if (!available(entry, true)) throw Error("Desktop stream unavailable");
       const ip = entry.ip;
-      const upstream = openStream(entry, "/presentation");
       const client = { close, received: false };
+      let upstream, retry, deadline;
+      let attempts = 0, liveAt;
       entry.presenter = client;
       function close() {
         if (entry.presenter !== client) return;
         entry.presenter = undefined;
-        upstream.close();
+        clearTimeout(retry);
+        clearTimeout(deadline);
+        upstream?.close();
         onEnd();
       }
-      upstream.onerror = upstream.onclose = close;
-      upstream.onmessage = ({ data }) => {
+      // Recover only the encoder feed of an existing presentation. Never
+      // click Present again, switch pods or reconnect a stopped share.
+      function connect() {
         if (entry.presenter !== client) return;
-        if (desired.get(id) !== entry || entry.ip !== ip) return close();
-        // The Meet presentation is always H.264 only. Its first byte marks
-        // delta frames (0) and keyframes (1). Never forward playback audio.
-        if (data instanceof ArrayBuffer && new Uint8Array(data)[0] <= 1) {
+        if (
+          desired.get(id) !== entry ||
+          entry.ip !== ip ||
+          entry.state !== "ready"
+        )
+          return close();
+        let stream;
+        try {
+          stream = upstream = openStream(entry, "/presentation");
+        } catch {
+          return close();
+        }
+        stream.onerror = stream.onclose = (event) => {
+          if (entry.presenter !== client || upstream !== stream) return;
+          if (liveAt !== undefined && now() - liveAt >= 30000) attempts = 0;
+          if (
+            !client.received ||
+            entry.state !== "ready" ||
+            event?.code === 1008 ||
+            attempts >= 3
+          )
+            return close();
+          liveAt = undefined;
+          upstream = undefined;
+          stream.close();
+          deadline ??= setTimeout(close, 6000);
+          retry = setTimeout(connect, 250 * 2 ** attempts++);
+        };
+        stream.onmessage = ({ data }) => {
+          if (entry.presenter !== client || stream !== upstream) return;
+          if (desired.get(id) !== entry || entry.ip !== ip) return close();
+          // Never forward playback audio. After an interruption the
+          // existing H.264 decoder needs a fresh keyframe.
+          if (!(data instanceof ArrayBuffer)) return;
+          const kind = new Uint8Array(data)[0];
+          if (kind !== 1 && (kind !== 0 || deadline)) return;
+          if (deadline) {
+            clearTimeout(deadline);
+            deadline = undefined;
+          }
+          liveAt ??= now();
           client.received = true;
           onFrame(data);
-        }
-      };
+        };
+      }
+      connect();
       return close;
     },
     state(id) {

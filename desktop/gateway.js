@@ -61,11 +61,19 @@ async function* frames(proc) {
   throw Error("TailRemote stopped");
 }
 
-function stop(proc) {
+async function stop(proc) {
   if (proc.exitCode !== null) return;
-  proc.stdin.end();
   const timer = setTimeout(() => proc.kill(), 1500);
-  proc.exited.then(() => clearTimeout(timer));
+  try {
+    // The encoder can exit between a WebSocket write and its close event.
+    // A broken pipe belongs to that stream, never to the whole gateway.
+    await proc.stdin.end();
+  } catch {
+    // A terminated encoder has already closed the read end.
+  } finally {
+    await proc.exited;
+    clearTimeout(timer);
+  }
 }
 
 // The two containers share only this private runtime directory. Sway creates
@@ -115,8 +123,7 @@ async function startDisplay() {
       console.warn("Waiting for TailRemote's first frame");
     } finally {
       clearTimeout(timeout);
-      stop(probe);
-      await probe.exited;
+      await stop(probe);
     }
     await Bun.sleep(350);
   }
@@ -568,7 +575,7 @@ const server = Bun.serve({
             ws.close(1011);
           }
         },
-        message(ws, line) {
+        async message(ws, line) {
           if (!ws.data.viewer) return ws.close(1008);
           if (typeof line !== "string") {
             if (!audio.microphone(line)) ws.close(1008);
@@ -591,9 +598,13 @@ const server = Bun.serve({
             )
           )
             revoke();
-          const input = ws.data.proc.stdin;
-          input.write(line + "\n");
-          input.flush();
+          try {
+            const input = ws.data.proc.stdin;
+            input.write(line + "\n");
+            await input.flush();
+          } catch {
+            ws.close(1011);
+          }
         },
         close(ws) {
           streams[ws.data.path]--;

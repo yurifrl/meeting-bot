@@ -121,14 +121,16 @@ export async function startSpeaker(onExit, spawn = Bun.spawn) {
       ],
       { ...quiet, env: server },
     );
-    const deadline = Date.now() + 5000;
+    // Pulling the first PulseAudio pages from a cold node can exceed five
+    // seconds. Probe immediately and leave room for a slow first start.
+    const deadline = Date.now() + 15000;
     while (running(daemon) && Date.now() < deadline) {
       if (existsSync(socket)) {
         const probe = spawn(["pactl", "get-default-sink"], {
           ...quiet,
           env,
           stdout: "pipe",
-          timeout: 1000,
+          timeout: 3000,
         });
         const sink = await new Response(probe.stdout).text();
         if ((await probe.exited) === 0) {

@@ -667,6 +667,11 @@ function renderDesktop() {
   const label = onDemand
     ? "On demand"
     : (desktopLabels[m.desktop] ?? m.desktop);
+  const resume =
+    desktop.dataset.checking && m.desktop === "ready" &&
+    desktopSwitch === "disconnected";
+  if (checking) desktop.dataset.checking = "true";
+  else delete desktop.dataset.checking;
   if (state.textContent !== label) state.textContent = label;
   $("#desktopHint").textContent = onDemand
     ? m.connection.active
@@ -676,7 +681,7 @@ function renderDesktop() {
   $("#startDesktop").hidden = !stopped;
   $("#expandDesktop").hidden = !show;
   desktop.hidden = !show;
-  if (show && !desktop.hasAttribute("src"))
+  if (show && (!desktop.hasAttribute("src") || resume))
     desktop.src = "/" + m.id + "/desktop";
   if (!show && desktop.hasAttribute("src")) {
     desktop.removeAttribute("src");

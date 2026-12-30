@@ -29,6 +29,8 @@ For example, send `@Folio share your screen and draft an agenda in the open docu
 
 **Privacy and cost.** Inform everyone before joining. Addressed requests and desktop screenshots can incur model charges. Each new meeting desktop also checks vision using a small generated color sample. A presentation requested during startup gets a second model decision on the desktop. The desktop can show anything an admin types or pastes. The provider receives no raw Meet audio, general chat history or Google login from this flow. The Listener and admin interface stay separate. Freefall off cancels automation. Manual controls remain available.
 
+If video drops, Folio tries to restore the feed from the same desktop while Meet still has a live presentation. Stopping the share cancels recovery. The admin viewer reconnects independently and leaves its microphone off. If the desktop itself has closed, request a new share to start a fresh one.
+
 A new task or share can start the graphical session. Stop sharing preserves files. A confirmed empty room for 90 seconds deletes the pod. The Listener leaves after five minutes alone by default. Configure `FOLIO_MEET_ALONE_MINUTES` or Helm `meetAloneMinutes` to a positive number up to 1,440 minutes. A returning participant or unreadable roster resets the timers. After departure use **Reconnect** or submit a new invitation. Folio never polls calendars or rejoins on its own.
 
 ### Model configuration

@@ -72,7 +72,7 @@ Bun.serve({
         return new Response(file(pathname.slice(1)));
       if (
         req.method === "POST" &&
-        ["/stopped", "/presented", "/ended"].includes(pathname)
+        ["/stopped", "/presented", "/ended", "/redraw", "/recovered"].includes(pathname)
       ) {
         await Bun.write(file(pathname.slice(1)), String(Date.now()));
         return new Response("ok");

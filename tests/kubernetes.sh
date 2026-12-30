@@ -657,6 +657,48 @@ uid=$(kubectl -n folio-desktops get "$pod" -o jsonpath='{.metadata.uid}')
 previous_listener=$(jq -er .connection.listener <<<"$call")
 agent-browser wait --fn 'document.querySelector("#desktop")?.contentDocument?.querySelector("canvas[data-live]")' --timeout 45000
 agent-browser eval 'window.originalDesktop = document.querySelector("#desktop").contentDocument; true'
+phase redraw
+wait_for_marker redraw
+# Drop both TailRemote encoders, without stopping the gateway, compositor or
+# Meet. Require a new first frame in the original iframe and a live share.
+agent-browser eval '(() => {
+  const canvas = originalDesktop.querySelector("canvas");
+  window.lostVideo = false;
+  const observer = new MutationObserver(() => {
+    if (!canvas.dataset.live) {
+      window.lostVideo = true;
+      observer.disconnect();
+    }
+  });
+  observer.observe(canvas, {attributes: true, attributeFilter: ["data-live"]});
+})()'
+kubectl -n folio-desktops exec "$pod" -c gateway -- bun -e '
+  const fs = require("node:fs");
+  function encoders() {
+    return fs.readdirSync("/proc").filter(pid => {
+      if (!/^\d+$/.test(pid)) return false;
+      try {
+        const [name, flag] = fs.readFileSync("/proc/"+pid+"/cmdline","utf8").split("\0");
+        return name.split("/").pop()==="tailremote" && flag==="--folio-stream";
+      } catch { return false; }
+    });
+  }
+  const prior = encoders();
+  if (prior.length !== 2) throw Error("Expected both admin and Meet video streams");
+  for (const pid of prior) process.kill(Number(pid),"SIGTERM");
+  for (let i = 0; i < 50; i++) {
+    await Bun.sleep(200);
+    const current = encoders();
+    if (current.length === 2 && current.every(pid => !prior.includes(pid))) process.exit(0);
+  }
+  throw Error("TailRemote did not restore both streams");'
+agent-browser wait --fn 'window.lostVideo && originalDesktop === document.querySelector("#desktop").contentDocument && originalDesktop.querySelector("canvas[data-live]") && originalDesktop.querySelector("#mic").textContent === "Mic off"' --timeout 20000
+click_viewer '#debugger'
+phase recovery
+wait_for_marker recovered
+agent-browser screenshot "$RUNNER_TEMP/folio-reconnected-1440x1040.png"
+api "$url/$meeting" | jq -e --arg listener "$previous_listener" '.connection | .admitted and .listener == $listener and .presentation.state == "sharing"'
+echo "Both TailRemote streams recovered on the same active Meet call"
 agent-browser click '#changeMeeting'
 agent-browser fill '#changeMeetingLink' 'https://tel.meet/not-a-room'
 agent-browser click '#saveMeeting'
