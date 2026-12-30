@@ -291,18 +291,64 @@ test("capture reads only this speaker, carries split samples and drains each byt
   expect(failed).not.toHaveBeenCalled();
 });
 
-test("slow polls retain only five seconds of aligned playback and teardown stops parec", async () => {
+test("delayed Meet polls drain through their own timestamps and the final poll takes the rest", async () => {
+  const { spawn } = pulseProbe();
+  const speaker = await startSpeaker(undefined, spawn);
+  const { output } = monitorProbe(spawn);
+  const failed = mock();
+  const gap = mock();
+  let now = 1000;
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
+  const read = speaker.capture(failed);
+  let tail;
+  try {
+    // The second sample group starts with a byte split across pipe reads.
+    output.enqueue(Buffer.concat([Buffer.alloc(64, 1), Buffer.from([2])]));
+    await Bun.sleep(0);
+    now = 1004;
+    output.enqueue(Buffer.concat([Buffer.alloc(63, 2), Buffer.alloc(64, 3)]));
+    await Bun.sleep(0);
+    now = 5000;
+    expect(await read(false, 999, gap)).toEqual(Buffer.alloc(32, 1));
+    expect(await read(false, 1002, gap)).toEqual(
+      Buffer.concat([Buffer.alloc(32, 1), Buffer.alloc(64, 2)]),
+    );
+    expect(await read(false, 1002, gap)).toHaveLength(0);
+    expect(await read(false, 1003, gap)).toEqual(Buffer.alloc(32, 3));
+  } finally {
+    clock.mockRestore();
+    tail = read(true, 1003, gap);
+    output.close();
+    await speaker.close();
+  }
+  expect(await tail).toEqual(Buffer.alloc(32, 3));
+  expect(gap).not.toHaveBeenCalled();
+  expect(failed).not.toHaveBeenCalled();
+});
+
+test("slow polls retain 20.48 seconds and signal a gap only when retained audio drains", async () => {
   const { spawn, daemon } = pulseProbe();
   const speaker = await startSpeaker(undefined, spawn);
-  const data = Buffer.alloc(160005);
+  const data = Buffer.alloc(655365);
   data.writeInt16LE(1234, 4);
-  const { child } = monitorProbe(spawn, [data]);
+  const { child } = monitorProbe(spawn, [Buffer.alloc(2), data]);
   const failed = mock();
+  const gap = mock();
+  const clock = spyOn(Date, "now").mockReturnValue(30000);
   const read = speaker.capture(failed);
-  await speaker.close();
-  const tail = await read();
-  expect(tail).toHaveLength(160000);
-  expect(tail.readInt16LE()).toBe(1234);
+  try {
+    await speaker.close();
+    expect(await read(false, 9520, gap)).toHaveLength(0);
+    expect(gap).not.toHaveBeenCalled();
+    const first = await read(false, 9521, gap);
+    expect(first).toHaveLength(32);
+    expect(first.readInt16LE()).toBe(1234);
+    expect(gap).toHaveBeenCalledTimes(1);
+    expect(await read(true, 9521, gap)).toHaveLength(655360 - 32);
+    expect(gap).toHaveBeenCalledTimes(1);
+  } finally {
+    clock.mockRestore();
+  }
   expect(child.kill).toHaveBeenCalledTimes(1);
   expect(failed).not.toHaveBeenCalled();
   expect(daemon.kill).toHaveBeenCalledTimes(1);

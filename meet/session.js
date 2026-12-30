@@ -99,7 +99,7 @@ export async function monitor(
   let chatWrites = Promise.resolve();
   let pending = 0;
   let lastChatAt = -1;
-  function recordChat({ event, speaker, body, bot }, at) {
+  function recordChat({ event, speaker, body, bot }, at, turn) {
     if (!s.saveChat) return;
     const gap = "Some Meet chat messages could not be saved.";
     if (pending >= 128) {
@@ -107,9 +107,6 @@ export async function monitor(
       return;
     }
     const ms = Math.max(lastChatAt + 1, at - s.start);
-    // A Freefall switch or desktop loss during persistence revokes this
-    // request even if automation is back on by the time the write finishes.
-    const turn = s.freefall?.turn();
     lastChatAt = ms;
     pending++;
     chatWrites = chatWrites.then(async () => {
@@ -134,6 +131,9 @@ export async function monitor(
   }
   const poll = async (stop) => {
     const number = ++sequence;
+    // A recovered reply belongs to the original desktop, even if control
+    // changed during the read, the retry, or a later transcript write.
+    const turn = s.freefall?.turn();
     const chat =
       !stop && s.admitted && s.saveChat
         ? `if (!result.done) { try { result.chat = (${readChat})(${readChatRow}, ${JSON.stringify(s.invited ? notices.joined : null)}); result.awaitingWelcome = !!window.folioChat.welcome; } catch {} }`
@@ -230,17 +230,20 @@ export async function monitor(
       if (pcm.length !== 8192) throw Error("Invalid audio");
       return pcm;
     });
-    // Drain both sources on each poll so a second copy cannot spill into
-    // the next interval. Prefer incoming WebRTC speech over speaker playback.
+    // Match playback to the original browser timestamp. Speech received
+    // during a retry belongs with the next WebRTC batch.
     failure = "Meet speaker capture could not read audio.";
-    const monitor = await readMonitor?.(stop || !!done);
+    const direct = frames.some(audible);
+    let audioGap = sample.audioGap;
+    const monitor = await readMonitor?.(stop || !!done, capturedAt, () => {
+      if (!direct) audioGap = true;
+    });
     failure = "Meet speech processing failed.";
-    if (sample.audioGap) {
+    if (audioGap) {
       speech.gap?.("Google Meet");
       s.errors.speech ??=
         "Some Meet audio was lost. The transcript may have gaps.";
     }
-    const direct = frames.some(audible);
     if (direct || (monitor?.length && audible(monitor))) {
       const pcm = direct ? Buffer.concat(frames) : monitor;
       // Keep reading captions but discard overlap with the last audio batch.
@@ -249,6 +252,7 @@ export async function monitor(
       speech.push({
         who: "Google Meet",
         pcm,
+        signal: turn,
         at: Math.max(0, Math.round(elapsed - pcm.length / 32)),
       });
     } else {
@@ -271,6 +275,7 @@ export async function monitor(
         speech.caption({
           speaker,
           text,
+          signal: turn,
           at: lastCaptionAt,
           capturedAt: capturedAt - s.start,
         });
@@ -281,7 +286,7 @@ export async function monitor(
       failure = "Meet could not process live meeting controls.";
       if (alone(otherParticipants))
         leaveMeeting(s, "Left Meet after being alone");
-      for (const row of messages) recordChat(row, capturedAt);
+      for (const row of messages) recordChat(row, capturedAt, turn);
     }
     return done;
   };

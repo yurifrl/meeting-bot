@@ -294,6 +294,90 @@ test("recovering a lost response cannot repeat a chat send, action or audio fram
   expect(speech.push).toHaveBeenCalledTimes(1);
 });
 
+test("speech arriving during a retry belongs only to the next WebRTC poll", async () => {
+  const voice = Buffer.alloc(8192, 3);
+  let pending;
+  const speaker = {
+    capture: () => (_, until) => {
+      if (!pending || until < 1500) return;
+      pending = false;
+      return voice;
+    },
+  };
+  const speech = { push: mock(), end: mock() };
+  await runMeeting(
+    [
+      { at: 0 },
+      {
+        at: 750,
+        afterRead() {
+          pending = true;
+          throw Error("delayed silent sample");
+        },
+      },
+      { at: 1750, chunks: [voice.toString("base64")] },
+      { at: 2500, done: true },
+    ],
+    speech,
+    account,
+    speaker,
+  );
+  expect(pending).toBe(false);
+  expect(speech.push.mock.calls.map(([frame]) => frame.at)).toEqual([1494]);
+});
+
+test("a recovered poll can save chat and speech but cannot regain revoked control", async () => {
+  let turn = new AbortController();
+  const replace = () => {
+    turn.abort();
+    turn = new AbortController();
+    throw Error("desktop changed while awaiting browser response");
+  };
+  const query = mock(async () => ({ count: 1 }));
+  const dispatch = mock();
+  const speech = transcription("meeting", mock(), dispatch, query, {
+    authority: () => turn.signal,
+  });
+  speech.end = mock(speech.end);
+  const decode = spyOn(globalThis, "fetch").mockImplementation(async () =>
+    Response.json({
+      language: "en",
+      segments: [{ text: "old audio", start: 0, end: 0.2 }],
+    }),
+  );
+  try {
+    const { s } = await runMeeting(
+      [
+        {
+          at: 0,
+          onPoll(s) {
+            s.freefall = { turn: () => turn.signal, close: mock() };
+          },
+        },
+        { at: 500, captions: [["Ana", "old caption"]] },
+        { at: 2500, text: "@Folio old", afterRead: replace },
+        {
+          at: 3250,
+          chunks: [Buffer.alloc(8192, 2).toString("base64")],
+          afterRead: replace,
+        },
+        { at: 4000, text: "@Folio new" },
+        { at: 4750, done: true },
+      ],
+      speech,
+    );
+    expect(s.saveChat).toHaveBeenCalledTimes(2);
+    expect(s.forward.mock.calls).toEqual([["chat", "@Folio new", 4000]]);
+    expect(query.mock.calls.map((args) => args[3])).toEqual([
+      "old caption",
+      "old audio",
+    ]);
+    expect(dispatch).not.toHaveBeenCalled();
+  } finally {
+    decode.mockRestore();
+  }
+});
+
 test("recovery stops on a replaced document without touching Join again", async () => {
   const { polls } = await runMeeting(
     [
@@ -814,7 +898,12 @@ test("speaker capture starts at admission and supplies only silent WebRTC interv
     speaker,
   );
   expect(started).toEqual([500]);
-  expect(read.mock.calls).toEqual([[false], [false], [false], [true]]);
+  expect(read.mock.calls.map(([final, at]) => [final, at])).toEqual([
+    [false, 1200],
+    [false, 3200],
+    [false, 4200],
+    [true, 5000],
+  ]);
   expect(states).toContain("Transcribing");
   expect(speech.caption).not.toHaveBeenCalled();
   expect(speech.push.mock.calls).toEqual([

@@ -59,9 +59,22 @@ export async function startSpeaker(onExit, spawn = Bun.spawn) {
       onFailure?.();
       return;
     }
-    let pending = Buffer.alloc(0);
+    // Match the browser's 20.48s window at 16 kHz, mono signed 16-bit.
+    const capacity = 655360;
+    const frames = [];
+    let pending = 0;
+    let partial = Buffer.alloc(0);
+    let lost = false;
     let lastSample = Date.now();
     let stopping;
+    function take(bytes) {
+      const frame = frames[0];
+      const pcm = frame.pcm.subarray(0, bytes);
+      pending -= bytes;
+      if (bytes === frame.pcm.length) frames.shift();
+      else frame.pcm = frame.pcm.subarray(bytes);
+      return pcm;
+    }
     function failed() {
       if (stopping || closing) return;
       // Exit and pipe closure can race. The final drain joins this same stop.
@@ -70,22 +83,42 @@ export async function startSpeaker(onExit, spawn = Bun.spawn) {
     }
     const reading = (async () => {
       for await (const chunk of recorder.stdout) {
-        const data = Buffer.concat([pending, chunk]);
-        if (data.length >= 2) lastSample = Date.now();
-        // Keep five seconds at 16 kHz and discard only complete samples.
-        const excess = (data.length - 160000) & ~1;
-        pending = excess > 0 ? Buffer.from(data.subarray(excess)) : data;
+        const data = partial.length ? Buffer.concat([partial, chunk]) : chunk;
+        const bytes = data.length & ~1;
+        partial = Buffer.from(data.subarray(bytes));
+        if (!bytes) continue;
+        lastSample = Date.now();
+        frames.push({ pcm: data.subarray(0, bytes), end: lastSample });
+        pending += bytes;
+        while (pending > capacity) {
+          lost = true;
+          take(Math.min(pending - capacity, frames[0].pcm.length));
+        }
       }
     })().then(failed, failed);
     stopCapture = () => (stopping ??= terminate(recorder).then(() => reading));
     recorder.exited.then(failed, failed);
-    drain = async (final = false) => {
+    drain = async (final = false, capturedAt, onGap) => {
       if (final) await stopCapture();
       // The null sink delivers PCM even during silence. A missing stream
       // must not hide a failed recorder or delay the Meet polling loop.
-      else if (pending.length < 2 && Date.now() - lastSample >= 5000) failed();
-      const pcm = pending.subarray(0, pending.length & ~1);
-      pending = Buffer.from(pending.subarray(pcm.length));
+      else if (!pending && Date.now() - lastSample >= 5000) failed();
+      // A retried Meet poll can return an older browser timestamp. Estimate
+      // the split at 16 samples/ms and leave newer PCM for subsequent polls.
+      const cutoff = !final && Number.isFinite(capturedAt) ? capturedAt : Infinity;
+      const chunks = [];
+      while (frames.length) {
+        const { pcm, end } = frames[0];
+        const keep = Math.ceil(Math.max(0, end - cutoff) * 16) * 2;
+        if (keep >= pcm.length) break;
+        chunks.push(take(pcm.length - keep));
+        if (keep) break;
+      }
+      const pcm = Buffer.concat(chunks);
+      if (lost && pcm.length) {
+        lost = false;
+        onGap?.();
+      }
       return pcm;
     };
     return drain;

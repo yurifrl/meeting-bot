@@ -127,7 +127,7 @@ export function transcription(
       // Retain permission from the first sample, even when a desktop is
       // replaced between capture, decoding, persistence and dispatch.
       if (onSpeech && !utterances.has(frame.who)) {
-        const turn = { text: "", signal: authority?.() };
+        const turn = { text: "", signal: frame.signal ?? authority?.() };
         // Whisper may find the first real pause inside the recovered audio.
         if (interrupted.delete(frame.who)) {
           turn.failed = true;
@@ -138,9 +138,8 @@ export function transcription(
       buffer.push(frame);
     },
     flush,
-    caption({ speaker, text, at, capturedAt = at }) {
+    caption({ speaker, text, at, capturedAt = at, signal = authority?.() }) {
       const event = JSON.stringify(["caption", at, speaker]);
-      const signal = authority?.();
       return enqueue(async () => {
         if (
           (await append(query, id, event, speaker, text, null, at)) &&
