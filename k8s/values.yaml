@@ -1,5 +1,5 @@
-image: ghcr.io/yurifrl/meeting-bot:sha-b29836b11349bf377dcf09e30c3b7503d600bc71
-desktopImage: ghcr.io/yurifrl/meeting-desktop:sha-b29836b11349bf377dcf09e30c3b7503d600bc71
+image: ghcr.io/yurifrl/meeting-bot:sha-1f79388485286ef79eb3814fe7cf169ef2b2d7e4
+desktopImage: ghcr.io/yurifrl/meeting-desktop:sha-1f79388485286ef79eb3814fe7cf169ef2b2d7e4
 meetingAIEnabled: true
 # Nostos's Raspberry Pi cannot transcribe audio at conversational speed.
 speechAffinity:
