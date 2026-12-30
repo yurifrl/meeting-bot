@@ -670,6 +670,8 @@ agent-browser wait --fn '!document.querySelector("#changeMeetingDialog").open &&
 wait_for_call '.connection.state == "Waiting for admission"'
 jq -e '.meetLink == "https://meet.google.com/ddd-eeee-fff" and .desktop == "ready" and
   (.connection.admitted == false) and (.segments|length == 1)' <<<"$call"
+agent-browser wait --fn 'document.querySelector("#runtime").textContent.includes("organizer to admit")'
+agent-browser screenshot "$RUNNER_TEMP/folio-waiting-1440x1040.png"
 phase listen
 wait_for_call '.connection.admitted and .connection.presentation.state == "idle" and
   (.segments|length >= 2) and .desktop == "ready"'

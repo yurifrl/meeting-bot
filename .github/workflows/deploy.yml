@@ -54,7 +54,15 @@ jobs:
             docker run --rm --network none "$TAG" bun /opt/folio/smoke.js --meeting
             docker run --name folio-sway --network none --memory 1536m --cpus 2 -e FOLIO_DESKTOP_KEY=disposable-build-test "$TAG" /opt/folio/test.sh
           fi
-          docker push "$TAG"
+          # GHCR can report "unknown blob" mid-upload. Keep the tested image
+          # on this runner and retry its push without rebuilding any layers.
+          for delay in 0 15 45 90; do
+            sleep "$delay"
+            if docker push "$TAG"; then
+              exit 0
+            fi
+          done
+          exit 1
       - name: Collect synthetic GUI frames
         if: always() && matrix.image == 'meeting-desktop'
         run: docker cp folio-sway:/tmp/folio-frames "$RUNNER_TEMP/folio-frames" || true

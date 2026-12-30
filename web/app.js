@@ -713,8 +713,12 @@ async function renderSession() {
   if (m.googleMeet) {
     $("#status").textContent = m.closed ? "Ended" : "Google Meet";
     $("#runtime").textContent =
+      (c.errors?.meet === "Admission timed out" &&
+        "Admission timed out after 5 minutes. Reconnect and ask the organizer to admit Folio in Meet.") ||
       Object.values(c.errors || {}).join(" · ") ||
       c.leaveReason ||
+      (c.state === "Waiting for admission" &&
+        "Waiting for the organizer to admit Folio in Google Meet.") ||
       c.state ||
       "Disconnected";
     $("#connect").hidden = c.active;
