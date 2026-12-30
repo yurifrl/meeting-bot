@@ -626,3 +626,25 @@ kubectl -n folio-desktops wait --for=delete "$pod" --timeout=60s
 meeting_trace
 no_desktop
 echo "Freefall handled the follow-up chat. Video ended, Folio left and the desktop was deleted."
+
+# Exercise a fresh manual join, independently of the extension. Only
+# meet.google.com is routed to the call fixture, so following tel.meet fails.
+phase listen
+open_admin
+agent-browser set viewport 1440 1040
+agent-browser wait '#new'
+agent-browser click '#new'
+agent-browser fill 'input[name=title]' 'CI dial-in link'
+agent-browser fill 'input[name=link]' 'https://tel.meet/aaa-bbbb-ccc?pin=123456'
+agent-browser click '#startCall'
+agent-browser wait --fn 'document.querySelector("h1")?.textContent === "CI dial-in link"'
+meeting=$(api "$url/meetings" | jq -er 'select(length == 4) | .[0] | select(.title == "CI dial-in link") | .id')
+check_audio 1
+agent-browser wait --fn '/open.*browser/i.test(document.querySelector("#feed")?.innerText)'
+agent-browser screenshot "$RUNNER_TEMP/folio-dial-in-1440x1040.png"
+api --json '{"title":"Same room","link":"https://meet.google.com/aaa-bbbb-ccc"}' "$url/meetings" |
+  jq -e --arg id "$meeting" '. == $id'
+agent-browser close
+tool leave
+wait_for_call '.connection.active == false'
+echo "A tel.meet link in New meeting reached the call and saved speech. The canonical link reused the same Listener."

@@ -9,6 +9,10 @@ test("only a canonical Meet code reaches the browser", () => {
   expect(meetCode(" https://meet.google.com/abc-defg-hij?authuser=1#x ")).toBe(
     "abc-defg-hij",
   );
+  expect(meetCode("https://tel.meet/abc-defg-hij")).toBe("abc-defg-hij");
+  expect(meetCode(" https://tel.meet/abc-defg-hij/?pin=123456#x ")).toBe(
+    "abc-defg-hij",
+  );
   for (const link of [
     "http://meet.google.com/abc-defg-hij",
     "https://meet.google.com.example.org/abc-defg-hij",
@@ -16,6 +20,12 @@ test("only a canonical Meet code reaches the browser", () => {
     "https://meet.google.com:123/abc-defg-hij",
     "https://meet.google.com/abc-defg-hij/path",
     "https://meet.google.com/new",
+    "http://tel.meet/abc-defg-hij",
+    "https://tel.meet.example.org/abc-defg-hij",
+    "https://user@tel.meet/abc-defg-hij",
+    "https://tel.meet:123/abc-defg-hij",
+    "https://tel.meet/abc-defg-hij/path",
+    "https://tel.meet/?pin=123456",
     null,
   ])
     expect(meetCode(link)).toBeNull();
@@ -92,7 +102,7 @@ test("End before admission closes Chrome without transcribing lobby audio", asyn
   };
   await monitor(
     s,
-    "abc-defg-hij",
+    meetCode("https://tel.meet/abc-defg-hij?pin=123456"),
     browser,
     bufferSpeech((who, at, wav) => audio.push({ who, at, wav })),
     async (script) => {

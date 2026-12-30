@@ -168,7 +168,7 @@ async function route(req, tailnet, server) {
     const code = meetCode(link);
     if ((onlyMeet || link) && !code)
       return error(
-        "Enter a Google Meet link like https://meet.google.com/abc-defg-hij",
+        "Enter a meet.google.com or tel.meet link with a meeting code like abc-defg-hij.",
       );
     if (code && (!status("").enabled || (admin && !hasGoogle)))
       return error("Google Meet is disabled on this server", 409);

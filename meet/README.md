@@ -1,7 +1,7 @@
 # Google Meet
 
 1. Set `GOOGLE_ACCOUNT_1_EMAIL` and `GOOGLE_ACCOUNT_1_PASSWORD` for the dedicated bot account in the project's ignored `.env` file. Use the [local Kubernetes deployment](../README.md#google-meet-on-local-kubernetes), which includes Chromium, agent-browser and Whisper. Open the [Meet form](http://127.0.0.1:14782/?new=meet).
-2. Get consent from everyone on the call. In **New meeting**, enter a title and a link such as `https://meet.google.com/abc-defg-hij`. Select **Join and transcribe**.
+2. Get consent from everyone on the call. In **New meeting**, paste `https://meet.google.com/abc-defg-hij` or the dial-in link `https://tel.meet/abc-defg-hij`. Select **Join and transcribe**. Folio opens the same video meeting for either link and discards any dial-in PIN.
 3. Folio signs in automatically in a fresh headless Chrome session. The account’s Google display name appears in the call. Identify it to participants as the transcriber. [Google may reject automated browsers](https://support.google.com/accounts/answer/7675428?hl=en). If Google requires verification or rejects sign-in, Folio stops. It never switches to a guest or a second account.
 4. Admit the bot within five minutes. Keep Folio running. The Listener sends speech to Whisper at the first quiet poll or after roughly twelve seconds of continuous speech, whichever comes first. **End** disconnects only the bot and finishes pending speech. **Export** downloads the workspace JSON. After a disconnect, choose **Reconnect** to rejoin the same call.
 

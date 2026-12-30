@@ -9,8 +9,10 @@ export function meetCode(link) {
   if (typeof link !== "string") return null;
   try {
     const url = new URL(link.trim());
+    // A dial-in link supplies the same room code. Never navigate to it or forward its PIN.
     if (
-      url.origin !== "https://meet.google.com" ||
+      url.protocol !== "https:" ||
+      (url.host !== "meet.google.com" && url.host !== "tel.meet") ||
       url.username ||
       url.password
     )
