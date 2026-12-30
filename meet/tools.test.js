@@ -400,6 +400,24 @@ test("presentation uses only the configured local tab and releases failed stream
   expect(close).toHaveBeenCalledTimes(1);
 });
 
+test("wait for a late Share control and never repeat an accepted click", async () => {
+  let polls = 0;
+  const start = mock(() => (polls === 1 ? null : true));
+  const driver = presenter(
+    async () => ({
+      async call(method) {
+        if (method === "info") return { ready: true, sharing: ++polls === 4 };
+        if (method === "start") return start();
+      },
+      close() {},
+    }),
+    () => () => {},
+  );
+  await driver.start();
+  expect(start).toHaveBeenCalledTimes(2);
+  await driver.stop();
+});
+
 test("stop during a pending frame check prevents the presentation click", async () => {
   const checking = Promise.withResolvers();
   const frame = Promise.withResolvers();

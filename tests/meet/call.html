@@ -211,9 +211,10 @@
         return;
       }
       if (action === "redraw") {
-        present.ariaLabel = "Presentation controls";
+        const leave = document.querySelector('[aria-label="Leave call"]');
+        leave.hidden = present.hidden = true;
         setTimeout(() => {
-          if (!stopped) present.ariaLabel = "Stop presenting";
+          leave.hidden = present.hidden = false;
         }, 2800);
         await fetch("/redraw", { method: "POST" });
         return;

@@ -39,13 +39,16 @@ export function desktopSource(url) {
           ),
         ].some((t) => t && re.test(t.trim())),
     );
-  const inCall = () =>
-    location.origin + location.pathname === url &&
-    !!find(/^(leave call|sair da chamada|sair da ligação)/i);
+  const sameRoom = () => location.origin + location.pathname === url;
+  const controls = () => !!find(/^(leave call|sair da chamada|sair da ligação)/i);
   const presenting = () => window.folioPresenting(find);
   let lastConfirmed;
+  const confirmed = (now) =>
+    track?.readyState === "live" &&
+    lastConfirmed !== undefined &&
+    now - lastConfirmed < 5000;
   async function capture() {
-    if (ended || !painted || track || !inCall())
+    if (ended || !painted || track || !sameRoom() || !controls())
       throw new DOMException("No presentation source", "NotAllowedError");
     const stream = canvas.captureStream(15);
     track = stream.getVideoTracks()[0];
@@ -68,9 +71,10 @@ export function desktopSource(url) {
   const keep = setInterval(() => {
     // The desktop only sends changes. Keep static content visible, but stop
     // if the Listener lost control of the tab or left the meeting.
-    if (performance.now() - pulse > 10000 || !inCall()) return stop();
-    if (track && performance.now() - painted > 500)
-      context.drawImage(canvas, 0, 0);
+    const now = performance.now();
+    if (now - pulse > 10000 || !sameRoom()) return stop();
+    if (track && !confirmed(now) && !controls()) return stop();
+    if (track && now - painted > 500) context.drawImage(canvas, 0, 0);
   }, 1000);
   return {
     frame(data) {
@@ -85,11 +89,12 @@ export function desktopSource(url) {
       );
     },
     start() {
-      if (!painted || ended || !inCall() || presenting()) return false;
+      if (!painted || ended || !sameRoom() || track || presenting()) return false;
       const button = find(
         /^(compartilhar tela|apresentar agora|present now|share screen|share your screen)$/i,
       );
-      if (!button) return false;
+      // null means no click was attempted. Only this case may be retried.
+      if (!button || !controls()) return null;
       media.getDisplayMedia = capture;
       button.click();
       return true;
@@ -99,13 +104,14 @@ export function desktopSource(url) {
       // Meet can redraw the toolbar while sending the same live track.
       // Require a positive confirmation first. A stopped track, departure
       // or explicit stop must still take effect immediately.
-      const live = !ended && inCall();
-      const sending = live && track?.readyState === "live";
-      if (sending && presenting()) lastConfirmed = pulse;
+      const live = !ended && sameRoom();
+      const visible = live && controls();
+      if (visible && track?.readyState === "live" && presenting())
+        lastConfirmed = pulse;
       return {
-        ready: painted > 0,
-        ended: !live,
-        sharing: sending && lastConfirmed !== undefined && pulse - lastConfirmed < 5000,
+        ready: painted > 0 && visible,
+        ended: !live || (!!track && track.readyState !== "live"),
+        sharing: live && confirmed(pulse),
       };
     },
     stop,
@@ -213,8 +219,9 @@ export function presenter(open, subscribe) {
         if (info.ended || lost || signal?.aborted) break;
         if (info.sharing) return;
         if (info.ready && !requested) {
-          if (!(await source.call("start")) || signal?.aborted) break;
-          requested = true;
+          const clicked = await source.call("start");
+          if (signal?.aborted || (clicked !== null && clicked !== true)) break;
+          requested = clicked === true;
         }
         await Bun.sleep(200);
       }
