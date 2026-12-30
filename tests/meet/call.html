@@ -41,11 +41,19 @@
     request.hidden = false;
     request.onclick = () => {
       request.hidden = true;
+      // Google's organizer lobby shows call controls before admission.
+      const lobby = document.createElement("p");
+      lobby.textContent =
+        "Aguarde até que um organizador da reunião adicione você à chamada";
+      panel.remove();
+      call.prepend(lobby);
+      call.hidden = false;
       const waiting = setInterval(async () => {
         const phase = await fetch("/phase", { cache: "no-store" });
         if ((await phase.text()).trim() !== "listen") return;
         clearInterval(waiting);
-        call.hidden = false;
+        lobby.remove();
+        call.append(panel);
       }, 250);
     };
   }

@@ -122,6 +122,21 @@ test("Meet can show Leave while admission is blocked by the device prompt", () =
   expect(poll().state).toBe("Joined · waiting for audio");
 });
 
+test("the organizer lobby stays pending even with Leave, Chat and a self tile", () => {
+  const { document, people, tiles, track, poll } = room();
+  tiles.length = 1;
+  people.innerText = "";
+  document.body.innerText =
+    "Aguarde até que um organizador da reunião adicione você à chamada";
+  expect(poll()).toEqual({ state: "Waiting for admission" });
+  track.muted = false;
+  document.body.innerText = "Wait for a meeting host to let you in";
+  expect(poll()).toEqual({ state: "Waiting for admission" });
+  document.body.innerText = "";
+  people.innerText = "1";
+  expect(poll().state).toBe("Joined · waiting for audio");
+});
+
 test("muted admission needs Leave, Chat or Details, a valid roster and a visible tile", () => {
   const { chat, leave, people, tiles, poll } = room();
   leave.disabled = true;

@@ -120,6 +120,18 @@
     }
     if (/ainda tentando participar|still trying to join/i.test(prejoin))
       return { state: "Meet is still trying to join" };
+    // Meet's waiting room can already show Leave, Chat and a self tile.
+    if (
+      /aguarde até que um organizador da reunião adicione você à chamada/i.test(
+        prejoin,
+      ) ||
+      /wait (?:until|for) (?:a |the )?(?:meeting )?host (?:to )?(?:lets? you in|(?:adds?|brings?) you (?:in)?to the call)/i.test(
+        prejoin,
+      )
+    ) {
+      chunks.length = 0;
+      return { state: "Waiting for admission" };
+    }
     if (leave) {
       // Meet counts our own presentation as another participant.
       const people = find(/^(show everyone|people|mostrar todos|pessoas)\b/i);
