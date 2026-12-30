@@ -142,6 +142,11 @@ test("private admin speech cannot set or clear Meet audio indicators", async () 
   expect(bridge.status.audio).toEqual({ source: "listener", batches: 0 });
   await bridge.transcribe(wav);
   await bridge.transcribe(wav, "admin_voice");
+  expect(desktop.transcribe.mock.calls.map((args) => args[2])).toEqual([
+    "admin_voice",
+    "speech",
+    "admin_voice",
+  ]);
   desktop.transcribe.mockRejectedValueOnce(Error("Decoder unavailable"));
   expect(await bridge.transcribe(wav, "admin_voice")).toBeUndefined();
   expect(bridge.status.audio).toEqual({ source: "desktop", batches: 1 });

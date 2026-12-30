@@ -42,7 +42,12 @@ export function validWav(bytes) {
   );
 }
 
-export async function speech(req, activeRevision, authority, send = fetch) {
+export async function speech(
+  req,
+  activeRevision,
+  authority,
+  { send = fetch, meet } = {},
+) {
   if (req.headers.get("content-type")?.toLowerCase() !== "audio/wav")
     return new Response(null, { status: 415 });
   const header = req.headers.get("x-folio-revision");
@@ -60,6 +65,9 @@ export async function speech(req, activeRevision, authority, send = fetch) {
   if (body instanceof Response) return body;
   if (!validWav(body)) return new Response(null, { status: 400 });
   if (stale()) return new Response(null, { status: 409 });
+  // Only explicit Meet batches may reach the visible desktop. Untagged
+  // recordings from older Listeners and private admin speech stay private.
+  if (req.headers.get("x-folio-source") === "meet") meet?.(body.subarray(44));
 
   // Leave room for the Listener to handle an unavailable decoder within
   // its 15-second request budget.

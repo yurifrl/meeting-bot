@@ -268,7 +268,9 @@ export function desktopBridge({
       adopt();
       const agent = owner;
       if (!live() || !agent) return;
-      const result = await agent.transcribe(wav, signal).catch(() => null);
+      const result = await agent
+        .transcribe(wav, signal, source)
+        .catch(() => null);
       if (!live() || agent !== owner) return;
       if (
         typeof result?.language !== "string" ||

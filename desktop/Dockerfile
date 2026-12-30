@@ -44,7 +44,7 @@ RUN /usr/local/lib/freefall/python/bin/python3 -I -m pip install --no-cache-dir 
 FROM base AS desktop
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
  sway swaybg grim wtype ca-certificates dbus-daemon fuzzel mousepad thunar netsurf-gtk galculator drawing \
- wl-clipboard fonts-dejavu-core adwaita-icon-theme tini python3 \
+ wl-clipboard fonts-dejavu-core adwaita-icon-theme tini python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0 \
  libx264-164 libxkbcommon0 libssl3t64 libpam0g libpipewire-0.3-0t64 libei1 && rm -rf /var/lib/apt/lists/*
 # Fuzzel searches only these packaged desktop entries. The search string is
 # never a command. Restore the normal data paths for each launched application.
@@ -61,6 +61,7 @@ application galculator Calculator 'Scientific Calculator'
 application drawing Drawing 'Image Editor'
 application thunar Files 'File Manager'
 application mousepad 'Text Editor' 'Notes'
+application python3 'Speech Debugger' 'Record, play and transcribe audio' '/opt/folio/debugger.py'
 EOF
 COPY <<'EOF' /opt/folio/fuzzel.ini
 [main]
@@ -71,7 +72,7 @@ exit-on-keyboard-focus-loss=no
 prompt="Apps  "
 font=DejaVu Sans:size=12
 icons-enabled=no
-lines=5
+lines=6
 horizontal-pad=20
 vertical-pad=12
 inner-pad=6
@@ -96,6 +97,7 @@ ENV HOME=/home/ubuntu XDG_RUNTIME_DIR=/tmp/folio-runtime XDG_SESSION_TYPE=waylan
  WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman GDK_BACKEND=wayland
 WORKDIR /home/ubuntu
 COPY --chmod=755 start-gateway.sh test.sh /opt/folio/
+COPY debugger.py test_debugger.py debug-audio.js debug-audio.test.js /opt/folio/
 COPY boot.sh sway.conf gateway.js speech.js speech.py test_speech.py agent.py test_agent.py intake.py test_intake.py smoke.js /opt/folio/
 USER 1000:1000
 ENTRYPOINT ["/usr/bin/tini","--"]

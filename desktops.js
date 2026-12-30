@@ -169,7 +169,10 @@ async function gateway(entry, path, body, signal) {
     headers: {
       Authorization: "Bearer " + entry.key,
       "Content-Type": audio ? "audio/wav" : "application/json",
-      ...(audio && { "X-Folio-Revision": String(body.revision) }),
+      ...(audio && {
+        "X-Folio-Revision": String(body.revision),
+        "X-Folio-Source": body.source === "speech" ? "meet" : "admin_voice",
+      }),
     },
     body: audio ? body.wav : body && JSON.stringify(body),
     redirect: "error",
@@ -270,7 +273,8 @@ export function desktopPool(
     return {
       signal,
       revision,
-      transcribe: (wav, session) => send("speech", { wav }, session),
+      transcribe: (wav, session, source = "speech") =>
+        send("speech", { wav, source }, session),
       decide: (event, session) => send("events", event, session),
       execute: (work, session) => send("tasks", work, session),
     };
@@ -481,7 +485,9 @@ export function desktopPool(
       const entry = desired.get(id);
       if (!available(entry) || !valid())
         return new Response(null, { status: 403 });
-      if (!server.upgrade(req, { data: { entry, valid } }))
+      const audio =
+        !!req.url && new URL(req.url).searchParams.get("audio") === "1";
+      if (!server.upgrade(req, { data: { entry, valid, audio } }))
         return new Response(null, { status: 400 });
     },
     // Meet owns its own read-only connection even when both admin slots are full.
@@ -502,7 +508,9 @@ export function desktopPool(
       upstream.onmessage = ({ data }) => {
         if (entry.presenter !== client) return;
         if (desired.get(id) !== entry || entry.ip !== ip) return close();
-        if (data instanceof ArrayBuffer) {
+        // The Meet presentation is always H.264 only. Its first byte marks
+        // delta frames (0) and keyframes (1). Never forward playback audio.
+        if (data instanceof ArrayBuffer && new Uint8Array(data)[0] <= 1) {
           client.received = true;
           onFrame(data);
         }
@@ -543,6 +551,9 @@ export const desktopSockets = {
         if (client.sendText(data) === 0) client.close();
         return;
       }
+      const kind = new Uint8Array(data)[0];
+      if (kind > 1 && (!client.data.audio || (kind !== 3 && kind !== 4)))
+        return;
       if (client.sendBinary(data) === 0) client.close();
     };
     upstream.onerror = () => client.close(1011);
@@ -557,14 +568,29 @@ export const desktopSockets = {
     if (
       !entry.clients.has(client) ||
       !valid() ||
+      upstream?.readyState !== 1 ||
+      upstream.bufferedAmount > 65536
+    )
+      return client.close(1008);
+    if (line instanceof Uint8Array) {
+      if (
+        !client.data.audio ||
+        line[0] !== 2 ||
+        line.length < 3 ||
+        line.length > 8193 ||
+        line.length % 2 !== 1
+      )
+        return client.close(1008);
+      upstream.send(line);
+      return;
+    }
+    if (
       typeof line !== "string" ||
       /[\r\n\0]/.test(line) ||
       (line.startsWith("freefall run ")
         ? line.length > "freefall run ".length + 1000
         : Buffer.byteLength(line) >
-          (line.startsWith("paste ") ? maxPasteBytes : 384)) ||
-      upstream?.readyState !== 1 ||
-      upstream.bufferedAmount > 65536
+          (line.startsWith("paste ") ? maxPasteBytes : 384))
     )
       return client.close(1008);
     if (line === "freefall off") client.data.entry.setFreefall(false);

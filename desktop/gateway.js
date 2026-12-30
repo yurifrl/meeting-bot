@@ -3,6 +3,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { readdir, writeFile } from "node:fs/promises";
 import { audioLimit, jsonLimit, readBody, speech } from "./speech.js";
+import { debugAudio } from "./debug-audio.js";
 
 const meeting = process.argv[2] === "--meeting";
 const key = meeting ? undefined : process.env.FOLIO_DESKTOP_KEY;
@@ -498,7 +499,12 @@ if (!external && !meeting) {
 // A Meet presentation has its own capture slot, independent of admin viewers.
 const streams = { "/stream": 0, "/presentation": 0 };
 
-Bun.serve({
+const audio = meeting
+  ? null
+  : debugAudio(process.env.XDG_RUNTIME_DIR, (packet) =>
+      server.publish("debug-audio", packet),
+    );
+const server = Bun.serve({
   port: 8080,
   hostname: "0.0.0.0",
   maxRequestBodySize: meeting ? jsonLimit : audioLimit,
@@ -522,7 +528,9 @@ Bun.serve({
       if (req.method !== "POST") return new Response(null, { status: 405 });
       if (path === "/speech") {
         server.timeout(req, 15);
-        return speech(req, activeRevision, authority.signal);
+        return speech(req, activeRevision, authority.signal, {
+          meet: audio.meet,
+        });
       }
       server.timeout(req, path === "/handoff" ? 20 : 190);
       return deliver(req, path);
@@ -547,6 +555,7 @@ Bun.serve({
           if (ws.data.path === "/stream") {
             ws.data.viewer = new AbortController();
             ws.subscribe("freefall");
+            ws.subscribe("debug-audio");
           }
           try {
             const proc = (ws.data.proc = start());
@@ -560,12 +569,12 @@ Bun.serve({
           }
         },
         message(ws, line) {
-          if (
-            !ws.data.viewer ||
-            typeof line !== "string" ||
-            /[\r\n\0]/.test(line)
-          )
-            return ws.close(1008);
+          if (!ws.data.viewer) return ws.close(1008);
+          if (typeof line !== "string") {
+            if (!audio.microphone(line)) ws.close(1008);
+            return;
+          }
+          if (/[\r\n\0]/.test(line)) return ws.close(1008);
           if (line.startsWith("paste ")) return paste(ws, line.slice(6));
           if (
             !line.startsWith("freefall run ") &&

@@ -17,6 +17,14 @@ To paste plain text, focus the desktop and press **Ctrl+V** or **⌘V**. On any 
 
 The browser sends only what you paste. The gateway uses `wl-copy` in the pod, then TailRemote sends Ctrl+V to the focused application. The text remains on that desktop’s clipboard until replaced or the desktop ends. Everyone watching the presentation can see text pasted into a visible window. Clipboard sync back to your device and file transfer are unavailable.
 
+## Speech Debugger
+
+[Speech Debugger](debugger.py) is a GTK application in Sway. Launch it with **Ctrl+Alt+D**, the Apps picker or the **Speech** shortcut in the TailRemote viewer. See the [recording controls](../README.md#speech-debugger-on-the-linux-desktop).
+
+The [gateway](debug-audio.js) and app use a private Unix socket in the pod’s runtime directory. A four-byte big-endian frame length includes the one-byte message type. Meet batches (1) and optional viewer mic frames (2) carry mono 16 kHz PCM16 little endian to the app. Playback (3) and stop (4) return to audio-capable admin viewers. The Meet presentation stays video-only. The viewer mic requires an explicit click, stops on tab hide or disconnect, and times out after 20 seconds. **Talk to Folio** uses a separate route and is excluded from debugger input.
+
+The app keeps one clip in memory and transcribes on request through the pod's loopback Whisper worker. Results stay in the app unless copied. No model key, meeting connection or external speech service is required.
+
 ## Freefall on the meeting desktop
 
 The same image runs in two modes. The private meeting AI Deployment runs `gateway.js --meeting`, accepting only health checks and text events on the cluster network. The desktop namespace NetworkPolicy restricts ingress to the Folio server. This mode has no desktop, Google account or service account token.

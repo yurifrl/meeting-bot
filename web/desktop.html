@@ -41,6 +41,16 @@
         right: 8px;
         bottom: 8px;
       }
+      #mic[aria-pressed="true"] {
+        background: #a53528;
+        color: white;
+      }
+      @media (max-width: 480px) {
+        nav button {
+          padding: 6px;
+          font-size: 12px;
+        }
+      }
       canvas:not([data-live]) ~ nav,
       #type {
         display: none;
@@ -100,9 +110,20 @@
       aria-label="Remote desktop"
     ></canvas>
     <nav aria-label="Desktop input">
+      <button id="debugger" title="Open Speech Debugger inside the desktop">
+        Speech
+      </button>
+      <button
+        id="mic"
+        aria-pressed="false"
+        title="Stream microphone to the desktop for up to 20 seconds"
+      >
+        Mic off
+      </button>
       <button id="type">Keyboard</button>
       <button id="paste">Paste</button>
     </nav>
+    <audio id="playback"></audio>
     <dialog aria-labelledby="pasteLabel">
       <form autocomplete="off">
         <label id="pasteLabel" for="pasteText"

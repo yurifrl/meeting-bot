@@ -313,10 +313,108 @@ kubectl -n folio-desktops exec "$pod" -c gateway -- sh -ec \
   'swaymsg -s "$XDG_RUNTIME_DIR"/sway-ipc.*.sock -r -t get_tree' | \
   jq -e '[.. | objects | select(.app_id? == "netsurf-gtk")] | length == 0'
 echo "No browser action without a model"
-open_admin
+# Trim "Hey Folio" in the pause before "please" and
+# pad the recording so Chrome can start capture and won't loop the phrase.
+python3 - <<'PY'
+import wave
+with wave.open("meet/voice.wav", "rb") as clip, wave.open("admin.wav", "wb") as mic:
+    assert (clip.getframerate(), clip.getsampwidth(), clip.getnchannels()) == (16000, 2, 1)
+    mic.setparams(clip.getparams())
+    clip.setpos(14000)
+    mic.writeframes(bytes(24000) + clip.readframes(clip.getnframes()) + bytes(20 * 32000))
+PY
+admin_mic="--use-fake-device-for-media-stream,--use-fake-ui-for-media-stream,--use-file-for-fake-audio-capture=$RUNNER_TEMP/admin.wav"
+open_admin "$admin_mic"
 agent-browser set viewport 1440 1040
 agent-browser wait --fn 'document.querySelector("#desktop")?.contentDocument?.querySelector("canvas[data-live]") && /browser/i.test(document.querySelector("#feed").innerText)' --timeout 45000
 agent-browser screenshot "$RUNNER_TEMP/folio-speech-1440x1040.png"
+
+# Use the native app through TailRemote while the desktop has no model key.
+# Only the synthetic test session may copy its result for an exact readback.
+desktop_command() {
+  kubectl -n folio-desktops exec "$pod" -c desktop -- sh -ec '
+    for ipc in "$XDG_RUNTIME_DIR"/sway-ipc.*.sock; do export SWAYSOCK="$ipc"; done
+    for display in "$XDG_RUNTIME_DIR"/wayland-*; do
+      [ -S "$display" ] || continue
+      export WAYLAND_DISPLAY="${display##*/}"
+      exec "$@"
+    done
+    exit 1' sh "$@"
+}
+wait_debugger() {
+  local title expected="${1:+Speech Debugger · $1}"
+  for attempt in {1..60}; do
+    title=$(desktop_command swaymsg -r -t get_tree |
+      jq -r '.. | objects | .name? // empty | select(startswith("Speech Debugger · "))')
+    [[ "$title" == "$expected" ]] && return
+    sleep 0.5
+  done
+  echo "Expected '$expected', saw '$title'" >&2
+  desktop_command grim - > "$RUNNER_TEMP/folio-debugger-failure-1280x720.png"
+  return 1
+}
+click_viewer() {
+  agent-browser frame '#desktop'
+  agent-browser click "$1"
+  agent-browser frame main
+}
+before_debug=$(api "$url/$meeting")
+agent-browser eval '(() => {
+  document.querySelector("#desktop").scrollIntoView({block: "center"});
+  const viewer = document.querySelector("#desktop").contentWindow;
+  const canvas = viewer.document.querySelector("canvas");
+  window.ctrl = async (...keys) => {
+    canvas.focus();
+    keys.unshift("ControlLeft");
+    const held = new Set();
+    for (const code of keys.concat([...keys].reverse())) {
+      const down = !held.delete(code);
+      if (down) held.add(code);
+      canvas.dispatchEvent(new KeyboardEvent(down ? "keydown" : "keyup", {
+        code, ctrlKey: held.has("ControlLeft"), shiftKey: held.has("ShiftLeft")
+      }));
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  };
+  const send = viewer.WebSocket.prototype.send;
+  window.micBytes = 0;
+  viewer.WebSocket.prototype.send = function(data) {
+    if (data.byteLength && new Uint8Array(data)[0] === 2) micBytes += data.byteLength - 1;
+    return send.call(this, data);
+  };
+})()'
+click_viewer '#debugger'
+wait_debugger Idle
+agent-browser eval '(async () => { await ctrl("Digit2"); await ctrl("KeyR"); })()'
+wait_debugger Recording
+click_viewer '#mic'
+agent-browser wait --fn 'micBytes >= 4 * 32000' --timeout 15000
+click_viewer '#mic'
+agent-browser wait --fn 'document.querySelector("#desktop").contentDocument.querySelector("#mic").getAttribute("aria-pressed") === "false"'
+agent-browser eval 'ctrl("KeyS")'
+wait_debugger Ready
+agent-browser eval 'ctrl("KeyP")'
+agent-browser wait --fn 'document.querySelector("#desktop").contentDocument.querySelector("#playback").currentTime > 0.25'
+wait_debugger Ready
+agent-browser eval 'ctrl("KeyT")'
+wait_debugger 'Transcript (en)'
+agent-browser eval 'ctrl("ShiftLeft", "KeyC")'
+desktop_command timeout 5s wl-paste | grep -Eiq '^please write blue ocean and save[.!?]?$'
+desktop_command grim - > "$RUNNER_TEMP/folio-debugger-1280x720.png"
+for size in 375x812 1440x1040; do
+  agent-browser set viewport "${size%x*}" "${size#*x}"
+  agent-browser eval 'document.querySelector("#desktop").scrollIntoView({block: "center"})'
+  agent-browser wait --fn '!!document.querySelector("#desktop").contentDocument.querySelector("canvas[data-live]")'
+  agent-browser screenshot "$RUNNER_TEMP/folio-debugger-$size.png"
+done
+agent-browser eval 'ctrl("KeyL")'
+wait_debugger Idle
+agent-browser eval 'ctrl("KeyQ")'
+wait_debugger ""
+api "$url/$meeting" | jq -e --argjson saved "$before_debug" '
+  .segments == $saved.segments and .chat == $saved.chat and .connection.presentation.state == "sharing"'
+kubectl -n folio-desktops exec "$pod" -c gateway -- test ! -e /tmp/folio-provider.jsonl
+echo "The native debugger recorded and played viewer audio and transcribed it offline without a meeting action."
 agent-browser close
 tool stop_sharing
 wait_for_call '.connection.presentation.state == "idle" and .desktop == "ready"'
@@ -422,17 +520,7 @@ echo "The desktop received both WebRTC commands and Freefall saved each change o
 phase evidence
 wait_for_marker captured
 "${listener[@]}" cat /tmp/meet/frame.png > "$RUNNER_TEMP/folio-meet-video-1280x720.png"
-# Only now open admin. Trim "Hey Folio" in the pause before "please" and
-# pad the recording so Chrome can start capture and won't loop the phrase.
-python3 - <<'PY'
-import wave
-with wave.open("meet/voice.wav", "rb") as clip, wave.open("admin.wav", "wb") as mic:
-    assert (clip.getframerate(), clip.getsampwidth(), clip.getnchannels()) == (16000, 2, 1)
-    mic.setparams(clip.getparams())
-    clip.setpos(14000)
-    mic.writeframes(bytes(24000) + clip.readframes(clip.getnframes()) + bytes(20 * 32000))
-PY
-open_admin "--use-fake-device-for-media-stream,--use-fake-ui-for-media-stream,--use-file-for-fake-audio-capture=$RUNNER_TEMP/admin.wav"
+open_admin "$admin_mic"
 agent-browser set viewport 1440 1040
 agent-browser wait --fn 'document.querySelector("#desktop")?.contentDocument?.querySelector("canvas[data-live]") && !document.querySelector("#stopSharing").hidden' --timeout 45000
 agent-browser wait --fn 'document.querySelector("#meetToolStatus").textContent.includes("Speech decoded on desktop")' --timeout 15000

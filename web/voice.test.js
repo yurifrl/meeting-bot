@@ -1,6 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { wav } from "../media.js";
-import { voiceRecorder, voiceWav } from "./voice.js";
+import { microphone, pcmWav, voiceRecorder, voiceWav } from "./voice.js";
 
 test("microphone WAV matches the server's signed 16 kHz mono format", async () => {
   const blob = await voiceWav(Float32Array.of(-2, -0.5, 0, 0.5, 2), 16000);
@@ -18,6 +18,8 @@ function setup() {
   const track = { stop: mock() };
   const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
   const capture = mock(async () => stream);
+  const closeAudio = mock(async () => {});
+  const closePort = mock();
   window.navigator = { mediaDevices: { getUserMedia: capture } };
   window.setTimeout = (callback, ms) => {
     expect(ms).toBe(20000);
@@ -33,10 +35,10 @@ function setup() {
     createMediaStreamSource() {
       return { connect() {} };
     }
-    async close() {}
+    close = closeAudio;
   };
   window.AudioWorkletNode = class {
-    port = { close() {} };
+    port = { close: closePort };
     connect() {
       node = this;
     }
@@ -66,17 +68,102 @@ function setup() {
     voice,
     button,
     capture,
+    closeAudio,
+    closePort,
     track,
     stream,
     send,
     label,
     status: controls["#voiceStatus"],
     cancel: controls["#voiceCancel"].onclick,
-    push: (count = 128) =>
-      node.port.onmessage({ data: new Float32Array(count) }),
+    push: (values = 128) =>
+      node.port.onmessage({ data: new Float32Array(values) }),
     expire: () => limit(),
   };
 }
+
+test("the waveform and playback receive the same audio, frozen at stop", async () => {
+  const device = setup();
+  const onSamples = mock();
+  const onLimit = mock();
+  const onError = mock();
+  const mic = microphone(device.window, { onSamples, onLimit, onError });
+  await Promise.all([mic.start(), mic.start()]);
+  expect(device.capture).toHaveBeenCalledTimes(1);
+  device.push([0.5, -0.5]);
+  device.push([0, 0.25]);
+  mic.stop();
+  mic.stop();
+  device.push([1]);
+  device.track.onended();
+  expect(onSamples.mock.calls).toEqual([
+    [Float32Array.of(0.5, -0.5), 16000],
+    [Float32Array.of(0.5, -0.5, 0, 0.25), 16000],
+  ]);
+  const pcm = new Int16Array([16384, -16384, 0, 8192]);
+  expect(Buffer.from(await (await mic.wav()).arrayBuffer())).toEqual(
+    wav(Buffer.from(pcm.buffer)),
+  );
+  expect(device.track.stop).toHaveBeenCalledTimes(1);
+  expect(device.closeAudio).toHaveBeenCalledTimes(1);
+  expect(device.closePort).toHaveBeenCalledTimes(1);
+  expect(onLimit).not.toHaveBeenCalled();
+  expect(onError).not.toHaveBeenCalled();
+});
+
+test("a microphone with no data stops at the time limit and produces no WAV", async () => {
+  const device = setup();
+  const onLimit = mock(() =>
+    expect(device.track.stop).toHaveBeenCalledTimes(1),
+  );
+  const mic = microphone(device.window, {
+    onSamples: mock(),
+    onLimit,
+    onError: mock(),
+  });
+  await mic.start();
+  device.expire();
+  device.push();
+  expect(onLimit).toHaveBeenCalledTimes(1);
+  await expect(mic.wav()).rejects.toThrow("No microphone audio");
+});
+
+test("desktop mic streams PCM once per block, keeps no clip and stops at the limit", async () => {
+  const device = setup();
+  const onStream = mock(),
+    onLimit = mock(),
+    onError = mock();
+  const mic = microphone(device.window, { onStream, onLimit, onError });
+  await mic.start();
+  device.push([1, -0.5]);
+  device.push([0.5]);
+  device.expire();
+  device.push([1]);
+  expect(onStream.mock.calls.map(([pcm]) => [...pcm])).toEqual([
+    [255, 127, 0, 192],
+    [0, 64],
+  ]);
+  const clip = pcmWav(onStream.mock.calls[0][0]);
+  expect(Buffer.from(await clip.arrayBuffer())).toEqual(
+    wav(Buffer.of(255, 127, 0, 192)),
+  );
+  expect(onLimit).toHaveBeenCalledTimes(1);
+  expect(onError).not.toHaveBeenCalled();
+  expect(device.track.stop).toHaveBeenCalledTimes(1);
+  await expect(mic.wav()).rejects.toThrow();
+});
+
+test("the recorder discards partial speech after a microphone disconnect", async () => {
+  const device = setup();
+  await device.button.onclick();
+  device.push();
+  device.track.onended();
+  expect(device.status.textContent).toContain("Microphone disconnected");
+  expect(device.track.stop).toHaveBeenCalledTimes(1);
+  expect(device.send).not.toHaveBeenCalled();
+  expect(device.button.disabled).toBe(false);
+  expect(device.label.textContent).toBe("Talk to Folio");
+});
 
 test("a recording stops at the limit and only explicit Send submits once", async () => {
   const mic = setup();

@@ -1,9 +1,6 @@
 #!/bin/sh
 # A meeting can receive requests before it needs a graphical display.
-if [ "${1:-}" = "--external" ]; then
-  set -eu
-  umask 077
-  mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+start_speech() {
   # Keep one decoder warm for this desktop. No display, Google or model
   # credentials enter the speech worker. The Listener can cover a restart.
   (
@@ -13,6 +10,13 @@ if [ "${1:-}" = "--external" ]; then
       sleep 3
     done
   ) &
+}
+
+if [ "${1:-}" = "--external" ]; then
+  set -eu
+  umask 077
+  mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+  start_speech
   exec bun /opt/folio/gateway.js --external
 fi
 
@@ -36,5 +40,6 @@ fi
 
 # Standalone images start an embedded gateway from the Sway hook.
 [ -n "${FOLIO_DESKTOP_KEY:-}" ] || exit 0
+start_speech
 bun /opt/folio/gateway.js
 swaymsg exit

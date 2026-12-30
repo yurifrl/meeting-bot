@@ -10,6 +10,8 @@ for i in {1..60}; do
     bun /opt/folio/smoke.js --lazy
     # Both architectures must load the bundled decoder without network access.
     python3 -B /opt/folio/test_speech.py
+    python3 -B /opt/folio/test_debugger.py
+    bun test /opt/folio/debug-audio.test.js
     bun -e 'for (let i = 0; i < 100; i++) {
       const res = await fetch("http://127.0.0.1:4783/", {method:"POST",body:new Uint8Array(0)}).catch(()=>null);
       if (res?.status === 413) process.exit(0);

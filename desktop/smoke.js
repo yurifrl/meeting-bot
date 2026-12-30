@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createConnection } from "node:net";
 import { audioLimit, jsonLimit, readBody, speech } from "./speech.js";
 
 const streams = ["/stream", "/presentation"];
@@ -44,7 +45,7 @@ async function checkSpeech() {
     return Response.json({ ...transcript, extra: "local" });
   };
   const postAudio = (req, transport = send) =>
-    speech(req, active, authority.signal, transport);
+    speech(req, active, authority.signal, { send: transport });
   for (const invalid of ["", "03", "-1", "3.5", "9007199254740992"])
     assert.equal((await postAudio(audio(invalid))).status, 400);
   assert.equal((await postAudio(audio(2))).status, 409);
@@ -320,14 +321,47 @@ async function rejectInput(socket, input) {
     throw Error("Presentation did not reject input");
 }
 
+async function checkDebugAudio(viewer) {
+  const client = createConnection(
+    process.env.XDG_RUNTIME_DIR + "/debug-audio.sock",
+  );
+  function nextAudio() {
+    return new Promise((resolve) => {
+      viewer.onmessage = ({ data }) => {
+        if (typeof data === "string") return;
+        const packet = Buffer.from(data);
+        if (packet[0] === 3 || packet[0] === 4) resolve(packet);
+      };
+    });
+  }
+  // Wait for the gateway to accept the native connection before sending mic.
+  const play = nextAudio();
+  client.write(Buffer.of(0, 0, 0, 3, 3, 1, 2));
+  assert.deepEqual(await play, Buffer.of(3, 1, 2));
+  const mic = Promise.withResolvers();
+  client.on("readable", () => {
+    const frame = client.read(7);
+    if (frame) mic.resolve(frame);
+  });
+  viewer.send(Buffer.of(2, 4, 5));
+  assert.deepEqual(await mic.promise, Buffer.of(0, 0, 0, 3, 2, 4, 5));
+  const stop = nextAudio();
+  client.end();
+  assert.deepEqual(await stop, Buffer.of(4));
+  viewer.onmessage = null;
+  console.log("Desktop viewer microphone, playback and disconnect verified");
+}
+
 setTimeout(() => process.exit(1), 30000);
 const ws = await capture("/stream");
 const second = await capture("/stream");
 const presentation = await capture("/presentation");
 let leakedStatus = false;
 presentation.onmessage = ({ data }) => {
-  if (typeof data === "string") leakedStatus = true;
+  if (typeof data === "string" || new Uint8Array(data)[0] > 1)
+    leakedStatus = true;
 };
+await checkDebugAudio(ws);
 for (const path of streams) {
   if ((await fetch(base + path, { headers })).status !== 429)
     throw Error("Missing connection limit on " + path);
@@ -374,14 +408,12 @@ ws.onmessage = async ({ data }) => {
   await verifyTasks();
   const { revision } = await state();
   await rejectInput(presentation, "freefall off");
+  await rejectInput(await capture("/presentation"), Buffer.of(2, 1, 2));
   // The presentation slot must reopen while both admin viewers stay connected.
   await rejectInput(await capture("/presentation"), "key 1 0 KeyA");
   if (leakedStatus || (await state()).revision !== revision)
     throw Error("Presentation received desktop status or changed input state");
-  const closed = Promise.withResolvers();
-  second.onclose = closed.resolve;
-  second.close();
-  await closed.promise;
+  await rejectInput(second, Buffer.of(2, 1));
   (await capture("/stream")).close();
   console.log(
     "Two admin viewers and a reserved read-only Meet stream verified",

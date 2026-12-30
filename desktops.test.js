@@ -337,8 +337,16 @@ test("Meet has a dedicated video stream even when both admin slots are full", as
   };
   await pool.reconcile();
   const { streams, restore } = interceptStreams();
-  const admin = { sendText: mock(() => 1), close: mock() };
-  const second = { sendText: mock(() => 1), close: mock() };
+  const admin = {
+    sendText: mock(() => 1),
+    sendBinary: mock(() => 1),
+    close: mock(),
+  };
+  const second = {
+    sendText: mock(() => 1),
+    sendBinary: mock(() => 1),
+    close: mock(),
+  };
   const server = {
     upgrade(_, { data }) {
       const client = admin.data ? second : admin;
@@ -348,7 +356,12 @@ test("Meet has a dedicated video stream even when both admin slots are full", as
     },
   };
   try {
-    pool.upgrade(id, {}, server, () => true);
+    pool.upgrade(
+      id,
+      { url: origin + "/" + id + "/stream?audio=1" },
+      server,
+      () => true,
+    );
     pool.upgrade(id, {}, server, () => true);
     expect(streams.map((s) => s.url)).toEqual(
       Array(2).fill("ws://10.244.0.9:8080/stream"),
@@ -363,6 +376,16 @@ test("Meet has a dedicated video stream even when both admin slots are full", as
     expect(() => pool.subscribe(id, video, end)).toThrow("unavailable");
     expect(pool.upgrade(id, {}, server, () => true).status).toBe(403);
     upstream.onmessage({ data: frame });
+    for (const data of [
+      Uint8Array.of(3, 1, 2).buffer,
+      Uint8Array.of(4).buffer,
+    ]) {
+      upstream.onmessage({ data });
+      admin.data.upstream.onmessage({ data });
+      second.data.upstream.onmessage({ data });
+      expect(admin.sendBinary).toHaveBeenCalledWith(data);
+    }
+    expect(second.sendBinary).not.toHaveBeenCalled();
     for (const data of [
       "freefall off",
       "freefall unconfigured",
@@ -444,6 +467,35 @@ test("a stopped or expired meeting ends only its own presentation", async () => 
   } finally {
     restore();
   }
+});
+
+test("only active authenticated audio viewers can stream bounded microphone frames", () => {
+  const upstream = { readyState: 1, bufferedAmount: 0, send: mock() };
+  const client = {
+    data: { audio: true, valid: () => true, upstream },
+    close: mock(),
+  };
+  client.data.entry = { clients: new Set([client]) };
+  const block = Buffer.alloc(8193, 2);
+  desktopSockets.message(client, block);
+  expect(upstream.send).toHaveBeenCalledWith(block);
+  for (const payload of [
+    Buffer.of(3, 0, 0),
+    Buffer.of(2),
+    Buffer.of(2, 0),
+    Buffer.alloc(8195, 2),
+  ]) {
+    desktopSockets.message(client, payload);
+    expect(client.close).toHaveBeenCalledWith(1008);
+    client.close.mockClear();
+  }
+  client.data.audio = false;
+  desktopSockets.message(client, block);
+  client.data.audio = true;
+  client.data.valid = () => false;
+  desktopSockets.message(client, block);
+  expect(client.close).toHaveBeenCalledTimes(2);
+  expect(upstream.send).toHaveBeenCalledTimes(1);
 });
 
 test("admin tasks allow 1000 characters, clipboard and raw controls have separate byte limits", () => {
@@ -771,14 +823,19 @@ test("the desktop receives binary audio only on its authenticated lease", async 
       Authorization: "Bearer " + pod.spec.containers[0].env[0].value,
       "Content-Type": "audio/wav",
       "X-Folio-Revision": "3",
+      "X-Folio-Source": "meet",
     });
     expect(options.body).toBe(wav);
     expect(options.redirect).toBe("error");
+    await lease.transcribe(wav, controller.signal, "admin_voice");
+    expect(fetcher.mock.calls.at(-1)[1].headers["X-Folio-Source"]).toBe(
+      "admin_voice",
+    );
     controller.abort();
     await expect(lease.transcribe(wav, controller.signal)).rejects.toThrow();
     expect(
       fetcher.mock.calls.filter(([url]) => url.endsWith("/speech")),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
   } finally {
     fetcher.mockRestore();
   }

@@ -210,7 +210,7 @@ async function route(req, tailnet, server) {
           "X-Frame-Options": "SAMEORIGIN",
           "Referrer-Policy": "no-referrer",
           "Content-Security-Policy":
-            "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src " +
+            "default-src 'none'; script-src 'self'; media-src blob:; style-src 'unsafe-inline'; connect-src " +
             origin.replace("https:", "wss:") +
             "; frame-ancestors 'self'; base-uri 'none'",
         },

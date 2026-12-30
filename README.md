@@ -8,6 +8,15 @@ The Listener keeps transcribing while the **meeting AI** handles requests. When 
 
 The [TailRemote desktop](desktop/README.md) opens in the admin page. Its headless Sway display streams H.264 through Folio’s authenticated WebSocket. Use a browser with H.264 WebCodecs support. Click the desktop to type, or tap **Keyboard** on a touchscreen. Use **Paste** or Ctrl/⌘+V for plain text. People watching the share can see any text you paste.
 
+### Speech Debugger on the Linux desktop
+
+Open a desktop and select **Speech** in the viewer, or press **Ctrl+Alt+D** inside the desktop. The native app runs even in a desktop-only workspace. Select an input before pressing **Record**.
+
+- **Meet** captures the speech batches that reach the desktop while Freefall owns the meeting. Wait for the waveform to update after a pause, then press **Stop**. Normal meeting transcription and commands continue.
+- **Viewer mic** lets you test without a call. Press **Record**, turn on **Mic** in the viewer, speak, then turn the mic off and press **Stop**. This input goes only to the debugger. It never requests an action. Mute any separate Meet microphone during tests.
+
+Use **Play** to listen, click the waveform to seek and select **Transcribe** for timestamped text from the desktop’s own offline Whisper Base. **Copy** copies text to the Linux clipboard. **Clear** discards the in-memory clip and transcript. Capture stops after 20 seconds. Connected admin viewers can hear playback. Anyone watching a screen share can see the debugger.
+
 ### Talk to Folio from admin
 
 Open the active Meet workspace over HTTPS. After the Listener joins, tap **Talk to Folio**, allow microphone access, speak your request and tap **Send voice**. You can skip the wake word here. Each recording stops after 20 seconds and waits for you to send or cancel it. Switching tabs or meetings discards an unsent clip. The page shows what Folio heard separately from the task result.

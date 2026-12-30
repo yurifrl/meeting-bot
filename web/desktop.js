@@ -1,3 +1,5 @@
+import { microphone, pcmWav } from "./voice.js";
+
 const canvas = document.querySelector("canvas");
 const ctx = canvas.getContext("2d", { alpha: false });
 const status = document.querySelector("section");
@@ -8,6 +10,79 @@ const pasteText = document.querySelector("#pasteText");
 const notice = document.querySelector("output");
 const config = { codec: "avc1.42E01F", optimizeForLatency: true };
 let socket, noticeTimer;
+const playback = document.querySelector("#playback");
+const micButton = document.querySelector("#mic");
+let mic;
+
+function mute(message) {
+  mic?.stop();
+  mic = null;
+  micButton.textContent = "Mic off";
+  micButton.setAttribute("aria-pressed", "false");
+  if (message) notify(message);
+}
+
+// The viewer supplies only the audio devices. Recording and recognition
+// belong to the Linux app. A remote input event can never turn on this mic.
+micButton.onclick = () => {
+  if (mic) return mute();
+  if (document.hidden || !canvas.dataset.live) return;
+  micButton.textContent = "Cancel mic";
+  mic = microphone(window, {
+    onStream(pcm) {
+      if (
+        socket?.readyState !== WebSocket.OPEN ||
+        socket.bufferedAmount > 65536
+      )
+        return mute("Desktop audio disconnected.");
+      if (micButton.getAttribute("aria-pressed") !== "true") {
+        micButton.textContent = "Mic on";
+        micButton.setAttribute("aria-pressed", "true");
+        notify("Sending mic to the desktop for up to 20 seconds.");
+      }
+      const packet = new Uint8Array(1 + pcm.length);
+      packet[0] = 2;
+      packet.set(pcm, 1);
+      socket.send(packet);
+    },
+    onError: mute,
+    onLimit: () => mute("Desktop microphone stopped."),
+  });
+  return mic.start();
+};
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) mute();
+});
+document.querySelector("#debugger").onclick = () => {
+  canvas.focus({ preventScroll: true });
+  send("release");
+  send("key 1 6 KeyD");
+  send("key 0 6 KeyD");
+  send("release");
+};
+
+function stopPlayback() {
+  if (!playback.src) return;
+  playback.pause();
+  URL.revokeObjectURL(playback.src);
+  playback.removeAttribute("src");
+  playback.load();
+}
+playback.onended = stopPlayback;
+
+function playAudio(packet) {
+  stopPlayback();
+  if (packet[0] === 4) return;
+  if (packet.length < 3 || packet.length > 640001 || packet.length % 2 !== 1)
+    return;
+  const url = URL.createObjectURL(pcmWav(packet.subarray(1)));
+  playback.src = url;
+  playback.play().catch(() => {
+    if (playback.src !== url) return;
+    stopPlayback();
+    notify("Click the desktop, then press Play again.");
+  });
+}
 
 function notify(text) {
   notice.textContent = text;
@@ -50,6 +125,7 @@ function connect() {
   status.querySelector("p").textContent = "Connecting to TailRemote…";
   retry.hidden = true;
   const url = new URL("stream", location.href);
+  url.searchParams.set("audio", "1");
   url.protocol = "wss:";
   const ws = (socket = new WebSocket(url));
   ws.binaryType = "arraybuffer";
@@ -74,17 +150,21 @@ function connect() {
       if (data.startsWith("freefall ")) report(data.slice(9));
       return;
     }
+    const packet = new Uint8Array(data);
+    if (packet[0] === 3 || packet[0] === 4) return playAudio(packet);
     if (decoder.state !== "configured" || decoder.decodeQueueSize > 30)
       return ws.close();
     decoder.decode(
       new EncodedVideoChunk({
-        type: new Uint8Array(data)[0] === 1 ? "key" : "delta",
+        type: packet[0] === 1 ? "key" : "delta",
         timestamp: Math.round(performance.now() * 1000),
         data: new Uint8Array(data, 1),
       }),
     );
   };
   ws.onclose = () => {
+    mute();
+    stopPlayback();
     clearTimeout(timeout);
     if (decoder.state !== "closed") decoder.close();
     ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -186,7 +266,11 @@ input.onbeforeinput = (event) => {
       send("text " + char);
   }
 };
-addEventListener("pagehide", () => socket?.close());
+addEventListener("pagehide", () => {
+  mute();
+  stopPlayback();
+  socket?.close();
+});
 retry.onclick = connect;
 if (
   window.VideoDecoder &&

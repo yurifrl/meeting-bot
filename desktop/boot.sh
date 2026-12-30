@@ -19,6 +19,7 @@ This is a private, temporary desktop.
 Save your work before ending the meeting.
 
 Super + Space   Find an app
+Ctrl + Alt + D  Speech Debugger
 Alt + Tab       Switch apps
 Super + F       Toggle full screen
 Super + Q       Close the current window
